@@ -12,6 +12,7 @@ import hashlib
 from pathlib import Path
 
 import streamlit as st
+import ai_engine
 
 from git_logic import (
     clone_or_pull_repo,
@@ -225,6 +226,7 @@ def render_sidebar():
                     st.session_state.selected_project  = None
                     st.session_state.keywords_by_module = scan_all_keywords()
                     st.session_state.available_images  = scan_images()
+                    ai_engine.load_project_resources(project=None)
                     st.session_state.show_gallery      = False
                 else:
                     st.session_state.repo_ready = False
@@ -247,6 +249,7 @@ def render_sidebar():
                 st.session_state.selected_project   = new_project
                 st.session_state.keywords_by_module = scan_all_keywords(project=new_project)
                 st.session_state.available_images   = scan_images(project=new_project)
+                ai_engine.load_project_resources(project=new_project)
                 st.session_state.mapping_result     = None
                 st.session_state.robot_script       = ""
                 st.session_state.show_gallery       = False
@@ -612,17 +615,18 @@ def render_tab_script():
             if not ok_ai:
                 st.error(msg_ai)
             else:
-                filtered = {m: keywords_by_module[m] for m in selected_modules if m in keywords_by_module}
                 with st.spinner(f"🧠 Analyse via {AI_LABEL}..."):
-                    result, error = map_steps_to_keywords(user_text, filtered)
+                    result, error = map_steps_to_keywords(
+                        user_text,
+                        selected_resource_names=selected_modules,
+                    )
                 if error:
                     st.error(error)
                 else:
                     st.session_state.mapping_result = result
                     st.session_state.robot_script   = generate_robot_script(
                         result,
-                        selected_modules,
-                        keywords_by_module=filtered,
+                        selected_resource_names=selected_modules,
                         documentation=doc_text,
                     )
 

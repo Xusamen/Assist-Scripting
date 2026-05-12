@@ -1,0 +1,90 @@
+{
+  "resource": "pgetab-keywords",
+  "description": "Keywords fonctionnels PGETAB basés sur SikuliLibrary",
+  "rules": [
+    "Les noms d'images sont TOUJOURS sans extension .png dans les appels fonctionnels.",
+    "lance pgetab doit toujours être la première étape (Given).",
+    "Pour 'saisis' : l'ordre des args est (texte, nom_image) — texte EN PREMIER, image EN SECOND.",
+    "Le keyword embedded saisis '${texte}' dans le champ '${image_label}' : les valeurs sont interpolées DANS le nom du keyword, pas en args séparés.",
+    "Ordre de navigation obligatoire : selectionne le module → selectionne le sous module → selectionne le sous sous module. Ne jamais sauter un niveau.",
+    "verification est le keyword d'assertion privilégié. Préférer Then verification plutôt qu'une pause.",
+    "pause accepte uniquement les durées Robot Framework : 2s, 500ms, 1 minute, 1.5s."
+  ],
+  "keywords": {
+    "lance pgetab": {
+      "doc": "Lance l'application PGETAB : exécute EXECUTION_PGETAB.bat, attend l'écran de login, charge le dossier Accueil. TOUJOURS en première étape.",
+      "robot_call": "lance pgetab",
+      "example": "Given  lance pgetab"
+    },
+    "saisis": {
+      "doc": "Clique sur l'image ${nom_image}.png puis saisit ${texte}. Texte EN PREMIER, image EN SECOND.",
+      "robot_call": "saisis    {texte}    {nom_image}",
+      "example": "And    saisis    admin    champ_utilisateur"
+    },
+    "saisis \"${texte}\" dans le champ \"${image_label}\"": {
+      "doc": "Syntaxe embedded BDD : hover à droite du label image puis saisit. Utiliser quand le champ n'a pas d'image propre mais un label visuel. Les valeurs sont dans le nom du keyword.",
+      "robot_call": "saisis \"{texte}\" dans le champ \"{image_label}\"",
+      "example": "And    saisis \"admin\" dans le champ \"label_utilisateur\""
+    },
+    "clique": {
+      "doc": "Clique sur l'image ${nom_bouton}.png. Nom sans extension .png.",
+      "robot_call": "clique    {nom_bouton}",
+      "example": "When    clique    bouton_valider"
+    },
+    "verification": {
+      "doc": "Attend jusqu'à 10 secondes que l'image ${nom_icone}.png soit visible. Utiliser comme assertion finale ou intermédiaire.",
+      "robot_call": "verification    {nom_icone}",
+      "example": "Then    verification    icone_succes"
+    },
+    "appuyer sur entrer": {
+      "doc": "Presse la touche ENTER.",
+      "robot_call": "appuyer sur entrer",
+      "example": "And    appuyer sur entrer"
+    },
+    "appuyer sur tab": {
+      "doc": "Presse la touche TAB.",
+      "robot_call": "appuyer sur tab",
+      "example": "And    appuyer sur tab"
+    },
+    "touche directionnelle gauche": {
+      "doc": "Presse la flèche directionnelle GAUCHE.",
+      "robot_call": "touche directionnelle gauche",
+      "example": "And    touche directionnelle gauche"
+    },
+    "touche directionnelle droite": {
+      "doc": "Presse la flèche directionnelle DROITE.",
+      "robot_call": "touche directionnelle droite",
+      "example": "And    touche directionnelle droite"
+    },
+    "touche directionnelle haut": {
+      "doc": "Presse la flèche directionnelle HAUT.",
+      "robot_call": "touche directionnelle haut",
+      "example": "And    touche directionnelle haut"
+    },
+    "touche directionnelle bas": {
+      "doc": "Presse la flèche directionnelle BAS.",
+      "robot_call": "touche directionnelle bas",
+      "example": "And    touche directionnelle bas"
+    },
+    "pause": {
+      "doc": "Attend un temps donné. Formats acceptés : 2s, 500ms, 1 minute, 1.5s.",
+      "robot_call": "pause    {temps}",
+      "example": "And    pause    2s"
+    },
+    "selectionne le module": {
+      "doc": "Clique sur ${nom_bouton}.png et charge le contexte images Module_${nom_module}. DOIT précéder selectionne le sous module.",
+      "robot_call": "selectionne le module    {nom_module}    {nom_bouton}",
+      "example": "When    selectionne le module    Comptabilite    bouton_compta"
+    },
+    "selectionne le sous module": {
+      "doc": "Clique sur ${nom_bouton}.png et charge Module_X/SM_${nom_sous_module}. REQUIERT selectionne le module avant.",
+      "robot_call": "selectionne le sous module    {nom_sous_module}    {nom_bouton}",
+      "example": "And    selectionne le sous module    Saisie    bouton_saisie"
+    },
+    "selectionne le sous sous module": {
+      "doc": "Clique sur ${nom_bouton}.png et charge Module_X/SM_Y/SSM_${nom_ssm}. REQUIERT selectionne le sous module avant.",
+      "robot_call": "selectionne le sous sous module    {nom_ssm}    {nom_bouton}",
+      "example": "And    selectionne le sous sous module    Detail    bouton_detail"
+    }
+  }
+}

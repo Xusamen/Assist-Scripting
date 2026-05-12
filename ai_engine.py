@@ -1,25 +1,212 @@
 """
 ai_engine.py  —  VERSION GEMINI (google-genai SDK)
 ----------------------------------------------------
-Moteur IA pour le mapping texte libre / Gherkin -> Keywords Robot Framework.
-Utilise le SDK officiel Google Gemini.
+Moteur IA pour le mapping texte libre / Gherkin → Keywords Robot Framework.
+
+Architecture :
+  - Aucun catalogue statique hardcodé.
+  - load_project_resources(project) parse les .resource depuis le dépôt Git cloné
+    et fusionne avec les métadonnées locales ./meta/{stem}.meta.json
+  - KNOWN_CATALOGUES est rempli dynamiquement à chaque chargement de projet.
+  - Supporte la combinaison de plusieurs .resource pour la génération.
 
 Variable d'environnement requise : GEMINI_API_KEY
-Obtenir une cle gratuite : https://aistudio.google.com/app/apikey
 """
 
-import os
-import re
 import json
 import logging
+import os
+import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from google import genai
+
+# Import git_logic pour réutiliser parse_keywords_from_resource et les constantes
+from git_logic import (
+    LOCAL_REPO_PATH,
+    RESOURCES_DIR,
+    parse_keywords_from_resource,
+)
 
 logger = logging.getLogger(__name__)
 
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "models/gemini-2.5-flash")
 AI_LABEL     = f"Google Gemini ({GEMINI_MODEL})"
+
+# Dossier local des métadonnées (non versionné dans Git)
+META_DIR = Path("./meta")
+
+# Registre dynamique des catalogues enrichis
+# Clé : "{projet}/{stem}"  ex: "PGETAB/pgetab-keywords"
+# Valeur : dict catalogue avec keywords enrichis
+KNOWN_CATALOGUES: Dict[str, dict] = {}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  KEYWORDS TECHNIQUES À EXCLURE DU PROMPT
+#  Ce sont les implémentations internes, invisibles pour l'utilisateur.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _is_functional(kw_name: str) -> bool:
+    """
+    Retourne True si le keyword est fonctionnel (exposé à l'utilisateur).
+    Exclut les keywords techniques : snake_case pur, préfixe _, gestionnaire_etape.
+    """
+    # snake_case pur = technique (ex: lancer_app, saisir_donnee, cliquer_bouton)
+    if re.match(r'^[a-z][a-z0-9_]*$', kw_name):
+        return False
+    # Préfixe underscore = interne
+    if kw_name.startswith("_"):
+        return False
+    return True
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CHARGEMENT DES MÉTADONNÉES LOCALES
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _load_meta(stem: str) -> dict:
+    """
+    Charge ./meta/{stem}.meta.json.
+    Retourne {} si le fichier n'existe pas ou est invalide.
+    Le keyword passe quand même, juste sans enrichissement.
+    """
+    meta_path = META_DIR / f"{stem}.meta.json"
+    if not meta_path.exists():
+        logger.info(f"Pas de meta.json pour '{stem}' — keywords bruts utilisés.")
+        return {}
+    try:
+        return json.loads(meta_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        logger.warning(f"meta.json invalide pour '{stem}' : {e} — ignoré.")
+        return {}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  FUSION PARSEUR + MÉTADONNÉES
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _merge_keyword(parsed_kw: dict, meta_keywords: dict) -> dict:
+    """
+    Fusionne un keyword parsé brut avec ses métadonnées.
+
+    Règle de priorité :
+      - args       → toujours du parseur (source de vérité du .resource)
+      - doc        → meta.json si présent, sinon vide
+      - robot_call → meta.json si présent, sinon reconstruit depuis nom + args
+      - example    → meta.json si présent, sinon vide
+    """
+    name     = parsed_kw.get("name", "")
+    args     = parsed_kw.get("args", [])           # Toujours du parseur
+    meta_kw  = meta_keywords.get(name, {})
+
+    # Reconstruction basique du robot_call si absent du meta
+    if not meta_kw.get("robot_call") and args:
+        arg_placeholders = "    ".join(
+            a.replace("${", "{").replace("}", "}")
+            for a in args
+        )
+        default_robot_call = f"{name}    {arg_placeholders}"
+    elif not meta_kw.get("robot_call"):
+        default_robot_call = name
+    else:
+        default_robot_call = meta_kw["robot_call"]
+
+    return {
+        "name":       name,
+        "args":       args,
+        "doc":        meta_kw.get("doc", ""),
+        "robot_call": default_robot_call,
+        "example":    meta_kw.get("example", ""),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CHARGEMENT DYNAMIQUE DES RESSOURCES DU PROJET
+# ══════════════════════════════════════════════════════════════════════════════
+
+def load_project_resources(project: str = None) -> List[str]:
+    """
+    Parse tous les .resource du projet depuis le dépôt Git cloné,
+    fusionne avec les métadonnées locales ./meta/ et enregistre
+    dans KNOWN_CATALOGUES.
+
+    Appelé par app.py après clone_or_pull_repo() et après changement de projet.
+
+    Paramètres
+    ----------
+    project : nom du projet (ex: "PGETAB") ou None / "." pour la racine
+
+    Retourne
+    --------
+    Liste des clés de catalogues chargés (ex: ["PGETAB/pgetab-keywords"])
+    """
+    loaded_keys = []
+
+    # Déterminer le dossier resources/ à scanner
+    if project and project not in (None, "."):
+        resources_path = LOCAL_REPO_PATH / project / RESOURCES_DIR
+        key_prefix     = f"{project}/"
+    else:
+        resources_path = LOCAL_REPO_PATH / RESOURCES_DIR
+        key_prefix     = ""
+
+    if not resources_path.exists():
+        logger.warning(f"load_project_resources : {resources_path} introuvable.")
+        return []
+
+    for resource_file in sorted(resources_path.glob("*.resource")):
+        stem        = resource_file.stem          # ex: "pgetab-keywords"
+        catalogue_key = f"{key_prefix}{stem}"     # ex: "PGETAB/pgetab-keywords"
+
+        # 1. Parser les keywords depuis le .resource (via git_logic)
+        parsed_keywords = parse_keywords_from_resource(resource_file)
+
+        # 2. Filtrer : garder uniquement les keywords fonctionnels
+        functional = [k for k in parsed_keywords if _is_functional(k["name"])]
+
+        if not functional:
+            logger.info(f"  {catalogue_key} : aucun keyword fonctionnel trouvé.")
+            continue
+
+        # 3. Charger les métadonnées locales
+        meta = _load_meta(stem)
+        meta_keywords = meta.get("keywords", {})
+        meta_rules    = meta.get("rules", [])
+        meta_desc     = meta.get("description", f"Keywords issus de {resource_file.name}")
+
+        # 4. Fusionner chaque keyword
+        enriched_keywords = [
+            _merge_keyword(kw, meta_keywords)
+            for kw in functional
+        ]
+
+        # 5. Construire le chemin Resource relatif pour le bloc *** Settings ***
+        resource_path_rel = f"../resources/{stem}.resource"
+
+        # 6. Enregistrer dans KNOWN_CATALOGUES
+        KNOWN_CATALOGUES[catalogue_key] = {
+            "name":          catalogue_key,
+            "stem":          stem,
+            "resource_path": resource_path_rel,
+            "description":   meta_desc,
+            "keywords":      enriched_keywords,
+            "rules":         meta_rules,
+        }
+
+        loaded_keys.append(catalogue_key)
+        logger.info(
+            f"  Catalogue chargé : {catalogue_key} "
+            f"({len(enriched_keywords)} keywords fonctionnels)"
+        )
+
+    return loaded_keys
+
+
+def list_known_resources() -> List[str]:
+    """Retourne la liste des clés de catalogues actuellement chargés."""
+    return list(KNOWN_CATALOGUES.keys())
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -34,7 +221,7 @@ def _get_client() -> Optional[genai.Client]:
 
 
 def check_ai_available() -> Tuple[bool, str]:
-    """Verifie que la cle Gemini est presente."""
+    """Vérifie que la clé Gemini est présente."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return False, "❌ Variable **GEMINI_API_KEY** manquante."
@@ -42,90 +229,137 @@ def check_ai_available() -> Tuple[bool, str]:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  PROMPT SYSTEME
+#  CONSTRUCTION DU PROMPT SYSTÈME
 # ══════════════════════════════════════════════════════════════════════════════
 
-def build_system_prompt(keywords_by_module: Dict[str, List]) -> str:
+def _build_keyword_section(catalogue: dict) -> str:
+    """Génère le bloc catalogue d'un resource pour le prompt système."""
+    lines = []
+    name        = catalogue.get("name", "inconnu")
+    description = catalogue.get("description", "")
+
+    lines.append(f"\n### Resource : {name}")
+    if description:
+        lines.append(f"  Description : {description}")
+
+    for kw in catalogue.get("keywords", []):
+        kw_name    = kw.get("name", "")
+        args       = kw.get("args", [])
+        doc        = kw.get("doc", "")
+        robot_call = kw.get("robot_call", "")
+        example    = kw.get("example", "")
+
+        lines.append(f"\n  KEYWORD    : {kw_name}")
+        lines.append(f"  ARGS       : {', '.join(args) if args else '(aucun)'}")
+        if doc:
+            lines.append(f"  DOC        : {doc}")
+        if robot_call:
+            lines.append(f"  APPEL RF   : {robot_call}")
+        if example:
+            lines.append(f"  EXEMPLE    : {example}")
+
+    rules = catalogue.get("rules", [])
+    if rules:
+        lines.append(f"\n  RÈGLES spécifiques à {name} :")
+        for r in rules:
+            lines.append(f"    • {r}")
+
+    return "\n".join(lines)
+
+
+def build_system_prompt(selected_resource_names: List[str]) -> str:
     """
-    Prompt structure pour Gemini.
-    Catalogue complet + regles claires + schema JSON strict.
+    Construit le prompt système complet en combinant plusieurs catalogues.
+
+    Paramètres
+    ----------
+    selected_resource_names : clés de catalogues à inclure
+                              ex: ['PGETAB/pgetab-keywords']
     """
-    catalogue_lines = []
-    for module, keywords in keywords_by_module.items():
-        catalogue_lines.append(f"\n### Module : {module}")
-        for kw in keywords:
-            if isinstance(kw, dict):
-                name = kw.get("name", "")
-                args = kw.get("args", [])
-                if args:
-                    catalogue_lines.append(f"  - {name}  [args: {', '.join(args)}]")
-                else:
-                    catalogue_lines.append(f"  - {name}")
-            else:
-                catalogue_lines.append(f"  - {kw}")
+    catalogue_sections = []
+    for rname in selected_resource_names:
+        cat = KNOWN_CATALOGUES.get(rname)
+        if cat:
+            catalogue_sections.append(_build_keyword_section(cat))
+        else:
+            logger.warning(f"Catalogue inconnu ignoré dans le prompt : {rname}")
 
-    catalogue_str = "\n".join(catalogue_lines)
+    catalogue_str = (
+        "\n".join(catalogue_sections)
+        if catalogue_sections
+        else "  (aucun catalogue chargé — relancez Initialiser / Rafraîchir)"
+    )
 
-    return f"""Tu es un expert en automatisation de tests Robot Framework.
-Convertis chaque etape du cas de test en keyword EXACT du catalogue ci-dessous.
+    return f"""Tu es un expert en automatisation de tests Robot Framework avec SikuliLibrary.
+Ta mission : convertir chaque étape Gherkin / texte libre en keyword EXACT du catalogue ci-dessous.
 
-## CATALOGUE DES KEYWORDS DISPONIBLES
+══════════════════════════════════════════════
+CATALOGUE DES KEYWORDS DISPONIBLES
+══════════════════════════════════════════════
 {catalogue_str}
 
-## REGLES STRICTES
+══════════════════════════════════════════════
+RÈGLES DE GÉNÉRATION — RESPECTER STRICTEMENT
+══════════════════════════════════════════════
 
-### R1 — Keyword avec valeurs concretes interpolees
-Le champ 'keyword' doit contenir les VALEURS REELLES substituees a la place des variables.
+R1 — VALEURS CONCRÈTES DANS LE KEYWORD
+  Le champ "keyword" du JSON doit contenir les VALEURS RÉELLES, jamais les variables génériques.
+  ✅ CORRECT   : "keyword": "saisis    admin    champ_login"
+  ❌ INCORRECT : "keyword": "saisis    ${{texte}}    ${{nom_image}}"
 
-Catalogue : je saisis "${{texte}}" sur l'image "${{nom_image}}"  [args: ${{texte}}, ${{nom_image}}]
-Texte     : je saisis admin sur champ_user
-CORRECT   : keyword = je saisis "admin" sur l'image "champ_user"
-INCORRECT : keyword = je saisis "${{texte}}" sur l'image "${{nom_image}}"
+R2 — FORMAT D'APPEL ROBOT FRAMEWORK
+  Séparer le nom du keyword de ses arguments par 4 espaces.
+  Arguments positionnels dans l'ordre défini par ARGS.
 
-Catalogue : je clique sur le bouton "${{nom_bouton}}"  [args: ${{nom_bouton}}]
-Texte     : je clique sur bouton_valider
-CORRECT   : keyword = je clique sur le bouton "bouton_valider"
+R3 — KEYWORD EMBEDDED (syntaxe BDD dans le nom)
+  Pour les keywords dont le nom contient les valeurs (ex: saisis "..." dans le champ "..."),
+  interpoler les valeurs DIRECTEMENT dans le nom.
+  Exemple : texte="admin", label="label_user"
+    → "keyword": "saisis \\"admin\\" dans le champ \\"label_user\\""
+  Ne PAS ajouter d'args séparés.
 
-Catalogue : l'image "${{nom_icone}}" doit etre visible  [args: ${{nom_icone}}]
-Texte     : l'icone icone_accueil doit etre visible
-CORRECT   : keyword = l'image "icone_accueil" doit etre visible
+R4 — NOMS D'IMAGES
+  Toujours sans extension .png.
+  ✅ champ_utilisateur    ❌ champ_utilisateur.png
 
-REGLE : substitue chaque ${{variable}} par la valeur concrete. Le champ args doit etre [].
+R5 — ORDRE DE NAVIGATION MODULE (obligatoire, cumulatif)
+  selectionne le module → selectionne le sous module → selectionne le sous sous module
+  Ne jamais sauter un niveau.
 
-### R2 — Extraction des valeurs
-Identifie les valeurs dans le texte et substitue-les dans le keyword a la place des ${{variable}}.
-Respecte l'ordre des [args:] pour savoir quelle valeur remplace quelle variable.
+R6 — PRÉFIXES GHERKIN À IGNORER
+  FR : Étant donné / Quand / Lorsque / Alors / Et / Mais / Sachant que
+  EN : Given / When / Then / And / But
+  Ces préfixes ne font PAS partie du keyword. Ignorer les numéros (1. 2. 3.).
 
-### R3 — Prefixes Gherkin a ignorer
-FR : Etant donne que / Etant donne / Quand / Lorsque / Alors / Et / Mais / Sachant que
-EN : Given / When / Then / And / But
+R7 — RESOURCE D'ORIGINE
+  Indiquer dans "module" la clé exacte du catalogue (ex: "PGETAB/pgetab-keywords").
 
-### R4 — Numerotation SquashTM a ignorer
-Ignore les numeros en debut de ligne : 1. 2. 3.
+R8 — CONFIANCE
+  HIGH   = correspondance évidente
+  MEDIUM = probable, à vérifier
+  LOW    = approximative
 
-### R5 — Pas de correspondance
-Si aucun keyword ne correspond -> matched: false, suggestion = keyword le plus proche.
+R9 — PAS DE CORRESPONDANCE
+  matched=false, keyword=null, suggestion=keyword le plus proche.
 
-### R6 — Confiance
-HIGH = correspondance evidente | MEDIUM = probable | LOW = vague
-
-## FORMAT DE SORTIE
-Reponds UNIQUEMENT en JSON valide, sans balises markdown.
+══════════════════════════════════════════════
+FORMAT DE SORTIE — JSON STRICT, SANS MARKDOWN
+══════════════════════════════════════════════
 
 {{
-  "test_name": "Nom du cas de test",
-  "modules_used": ["module1"],
+  "test_name": "Nom lisible du cas de test",
+  "resources_used": ["PGETAB/pgetab-keywords"],
   "steps": [
     {{
-      "original":   "texte original",
-      "keyword":    "Nom Exact Du Keyword",
-      "args":       ["valeur1", "valeur2"],
-      "module":     "nom_du_module",
+      "original":   "texte brut de l'étape",
+      "keyword":    "nom keyword    arg1    arg2",
+      "args":       [],
+      "module":     "PGETAB/pgetab-keywords",
       "confidence": "HIGH",
       "matched":    true
     }},
     {{
-      "original":   "etape sans correspondance",
+      "original":   "étape sans correspondance",
       "keyword":    null,
       "args":       [],
       "module":     null,
@@ -136,7 +370,10 @@ Reponds UNIQUEMENT en JSON valide, sans balises markdown.
   ],
   "has_unmatched": false,
   "warnings": []
-}}"""
+}}
+
+IMPORTANT : "args" est TOUJOURS [] — les valeurs sont déjà interpolées dans "keyword".
+Réponds UNIQUEMENT en JSON valide, sans balises markdown, sans aucun commentaire."""
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -145,114 +382,113 @@ Reponds UNIQUEMENT en JSON valide, sans balises markdown.
 
 def map_steps_to_keywords(
     user_text: str,
-    keywords_by_module: Dict[str, List],
-    model: str = None
+    selected_resource_names: List[str] = None,
+    model: str = None,
 ) -> Tuple[Optional[Dict], str]:
-    """Mappe le texte utilisateur sur les keywords via Gemini SDK."""
+    """
+    Mappe le texte utilisateur sur les keywords via Gemini SDK.
+
+    Paramètres
+    ----------
+    user_text               : texte Gherkin ou libre à convertir
+    selected_resource_names : clés des catalogues à utiliser
+                              ex: ['PGETAB/pgetab-keywords']
+                              Si None, utilise tous les catalogues chargés.
+    model                   : modèle Gemini (optionnel, défaut GEMINI_MODEL)
+    """
     ok, msg = check_ai_available()
     if not ok:
         return None, msg
 
-    if not keywords_by_module:
-        return None, "❌ Aucun keyword disponible — verifiez le depot Git."
+    if not selected_resource_names:
+        selected_resource_names = list_known_resources()
 
-    client       = _get_client()
-    active_model = model or GEMINI_MODEL
-    system_prompt = build_system_prompt(keywords_by_module)
+    if not selected_resource_names:
+        return None, (
+            "❌ Aucun catalogue chargé. "
+            "Cliquez sur Initialiser / Rafraîchir dans la barre latérale."
+        )
+
+    available = [r for r in selected_resource_names if r in KNOWN_CATALOGUES]
+    if not available:
+        return None, (
+            f"❌ Aucun catalogue connu pour : {selected_resource_names}. "
+            f"Catalogues disponibles : {list_known_resources()}"
+        )
+
+    client        = _get_client()
+    active_model  = model or GEMINI_MODEL
+    system_prompt = build_system_prompt(available)
 
     full_prompt = (
         system_prompt
-        + "\n\nVoici le cas de test a convertir :\n\n---\n"
+        + "\n\nVoici le cas de test à convertir :\n\n---\n"
         + user_text.strip()
-        + "\n---\n\nReponds UNIQUEMENT en JSON valide, sans markdown."
+        + "\n---\n\nRéponds UNIQUEMENT en JSON valide, sans markdown."
     )
 
-    # Liste des modeles a essayer dans l ordre (fallback automatique)
+    # Fallback automatique entre modèles
     models_to_try = [active_model]
-    if active_model == "models/gemini-2.5-flash" and "models/gemini-3.1-flash-lite" not in models_to_try:
-        models_to_try.append("models/gemini-3.1-flash-lite")
-    if active_model == "models/gemini-3.1-flash-lite" and "models/gemini-2.5-flash" not in models_to_try:
-        models_to_try.insert(0, "models/gemini-2.5-flash")
+    fallback = (
+        "models/gemini-2.5-flash"
+        if any(x in active_model for x in ["flash-lite", "flash-8b"])
+        else "models/gemini-2.0-flash-lite"
+    )
+    if fallback not in models_to_try:
+        models_to_try.append(fallback)
 
     last_error = ""
     for attempt_model in models_to_try:
-        # 3 tentatives par modele avec attente exponentielle
         for attempt in range(1, 4):
             try:
-                logger.info(f"Appel Gemini SDK ({attempt_model}) — tentative {attempt}/3...")
+                logger.info(f"Appel Gemini ({attempt_model}) — tentative {attempt}/3...")
                 response = client.models.generate_content(
                     model=attempt_model,
                     contents=full_prompt,
                 )
-
                 raw = response.text
                 if not raw:
-                    last_error = "Gemini a retourne une reponse vide."
+                    last_error = "Gemini a retourné une réponse vide."
                     continue
 
-                clean = re.sub(r"```json|```", "", raw).strip()
+                clean  = re.sub(r"```json|```", "", raw).strip()
                 result = json.loads(clean)
                 if attempt_model != active_model:
-                    logger.info(f"Succes avec le modele de fallback : {attempt_model}")
+                    logger.info(f"Succès avec fallback : {attempt_model}")
                 return result, ""
 
             except json.JSONDecodeError as e:
                 logger.error(f"JSON invalide : {e}")
                 last_error = f"JSON invalide : {e}"
-                break  # JSON invalide = pas la peine de reessayer ce modele
+                break
 
             except Exception as e:
                 err_str = str(e)
-                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
-                    wait = 2 ** attempt  # 2s, 4s, 8s
-                    logger.warning(f"Modele {attempt_model} indisponible — attente {wait}s...")
+                if any(code in err_str for code in ["503", "UNAVAILABLE", "429"]):
                     import time
+                    wait = 2 ** attempt
+                    logger.warning(f"{attempt_model} indisponible — attente {wait}s...")
                     time.sleep(wait)
                     last_error = err_str
                 else:
-                    # Erreur non recuperable (auth, quota, etc.)
                     logger.error(f"Erreur Gemini : {e}")
                     return None, f"❌ Erreur Gemini : `{e}`"
 
-    return None, f"❌ Tous les modeles Gemini sont indisponibles. Derniere erreur : `{last_error}`"
+    return None, f"❌ Tous les modèles indisponibles. Dernière erreur : `{last_error}`"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  GENERATION DU SCRIPT .ROBOT
+#  GÉNÉRATION DU SCRIPT .ROBOT
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _find_setup_keyword(keywords_by_module: Dict) -> str:
-    """Detecte automatiquement le keyword d initialisation Sikuli."""
-    import unicodedata
-
-    def normalize(s):
-        return unicodedata.normalize("NFD", s).encode("ascii", "ignore").decode().lower()
-
-    patterns = [
-        r"demarrer.*environnement",
-        r"initialiser.*sikuli",
-        r"start.*sikuli",
-        r"setup.*test",
-        r"preparer.*test",
-        r"demarrer.*test",
-    ]
-    for module, keywords in keywords_by_module.items():
-        for kw in keywords:
-            name = kw.get("name", "") if isinstance(kw, dict) else str(kw)
-            name_norm = normalize(name)
-            for pattern in patterns:
-                if re.search(pattern, name_norm):
-                    return name
-    return ""
-
-
-def _gherkin_prefix(index: int, total: int) -> str:
+def _gherkin_prefix(index: int, total: int, step: dict) -> str:
     """
-    Retourne le prefixe Gherkin selon la position de l etape.
-    index 0           -> Given
-    index 1           -> When
-    index intermediaire -> And
-    dernier index     -> Then (sauf si 1 seule etape)
+    Retourne le préfixe Gherkin selon position et sémantique.
+      index 0       → Given
+      index 1       → When
+      index final   → Then
+      intermédiaire → And
+      1 seule étape → Given
     """
     if total == 1:
         return "Given"
@@ -265,19 +501,32 @@ def _gherkin_prefix(index: int, total: int) -> str:
     return "And"
 
 
+def _resolve_resource_path(catalogue_key: str) -> str:
+    """
+    Retourne le chemin Resource relatif pour le bloc *** Settings ***.
+    Priorité : catalogue["resource_path"] > reconstruction depuis le stem.
+
+    Ex: "PGETAB/pgetab-keywords" → "../resources/pgetab-keywords.resource"
+    """
+    cat = KNOWN_CATALOGUES.get(catalogue_key)
+    if cat and cat.get("resource_path"):
+        return cat["resource_path"]
+    # Reconstruction depuis la clé : prendre la partie après "/"
+    stem = catalogue_key.split("/")[-1]
+    return f"../resources/{stem}.resource"
+
+
 def generate_robot_script(
     mapping_result: Dict,
-    selected_modules: List[str],
-    test_suite_name: str = "Suite Generee",
-    with_sikuli_setup: bool = True,
-    keywords_by_module: Dict = None,
+    selected_resource_names: List[str] = None,
     documentation: str = "",
 ) -> str:
     """
-    Genere un script .robot au format standardise :
+    Génère un script .robot au format standardisé.
 
+    En-tête :
     *** Settings ***
-    Resource         ../resources/module.resource
+    Resource         ../resources/pgetab-keywords.resource
     Library          OperatingSystem
 
     Suite Setup     Start Sikuli Process
@@ -287,27 +536,33 @@ def generate_robot_script(
     ${IMAGE_PATH}    ${CURDIR}${/}images
 
     *** Test Cases ***
-    Nom du test
-        [Documentation]    Description saisie par l utilisateur
-        Given ...
-        When ...
-        And ...
-        Then ...
+    Nom du cas de test
+        [Documentation]    Automatisation du cas de test  <description>
+        Given  lance pgetab
+        When   clique    bouton_connexion
+        And    saisis    admin    champ_login
+        Then   verification    icone_accueil
     """
     lines = []
 
+    # Resources effectivement utilisées (priorité à ce que l'IA a détecté)
+    resources_used = (
+        mapping_result.get("resources_used")
+        or selected_resource_names
+        or list_known_resources()
+    )
+
     # ── *** Settings *** ─────────────────────────────────────────────────────
     lines.append("*** Settings ***")
-
-    for module in selected_modules:
-        lines.append(f"Resource         ../resources/{module}.resource")
-    
+    for rname in resources_used:
+        path = _resolve_resource_path(rname)
+        lines.append(f"Resource         {path}")
     lines.append("Library          OperatingSystem")
     lines.append("")
     lines.append("Suite Setup     Start Sikuli Process")
     lines.append("Suite Teardown  Stop Remote Server")
     lines.append("")
-    
+
     # ── *** Variables *** ────────────────────────────────────────────────────
     lines.append("*** Variables ***")
     lines.append("${IMAGE_PATH}    ${CURDIR}${/}images")
@@ -315,44 +570,53 @@ def generate_robot_script(
 
     # ── *** Test Cases *** ───────────────────────────────────────────────────
     lines.append("*** Test Cases ***")
+
     test_name = re.sub(
-        r'[^\w\s\-àâäéèêëîïôùûüç]', '',
+        r'[^\w\s\-àâäéèêëîïôùûüçÀÂÄÉÈÊËÎÏÔÙÛÜÇ]', '',
         mapping_result.get("test_name", "Cas de test")
     ).strip()
     lines.append(test_name)
 
-    # Documentation saisie par l utilisateur
-    doc = documentation.strip() if documentation else "Cas de test genere via Robot Bridge"
-    lines.append(f"    [Documentation]    {doc}")
+    doc = (
+        documentation.strip()
+        if documentation
+        else mapping_result.get("test_name", "Cas de test généré via Assist-Scripting")
+    )
+    lines.append(f"    [Documentation]    Automatisation du cas de test  {doc}")
     lines.append("")
 
-    # Recupere uniquement les etapes mappees pour le prefixage Gherkin
-    matched_steps = [s for s in mapping_result.get("steps", []) if s.get("matched", False)]
-    unmatched_steps = [s for s in mapping_result.get("steps", []) if not s.get("matched", False)]
-    total_matched = len(matched_steps)
+    all_steps       = mapping_result.get("steps", [])
+    matched_steps   = [s for s in all_steps if s.get("matched", False)]
+    unmatched_steps = [s for s in all_steps if not s.get("matched", False)]
+    total_matched   = len(matched_steps)
 
-    # Affiche les etapes non mappees en commentaire en premier
+    # Commentaires pour les étapes non mappées
     for step in unmatched_steps:
-        lines.append(f"    # ⚠️ NON MAPPE: {step.get('original', '')}")
+        lines.append(f"    # ⚠️ NON MAPPÉ : {step.get('original', '')}")
         if step.get("suggestion"):
-            lines.append(f"    # 💡 Suggestion: {step['suggestion']}")
+            lines.append(f"    # 💡 Suggestion : {step['suggestion']}")
 
-    # Genere les etapes mappees avec prefixe Gherkin
+    if unmatched_steps and matched_steps:
+        lines.append("")
+
+    # Étapes mappées avec préfixe Gherkin aligné sur 6 caractères
     for idx, step in enumerate(matched_steps):
         keyword    = step.get("keyword", "")
         confidence = step.get("confidence", "HIGH")
-        prefix     = _gherkin_prefix(idx, total_matched)
+        prefix     = _gherkin_prefix(idx, total_matched, step)
 
-        step_line = f"    {prefix} {keyword}"
+        prefix_padded = f"{prefix:<6}"
+        step_line = f"    {prefix_padded}{keyword}"
 
         if confidence == "LOW":
             step_line += "    # ⚠️ confiance faible"
         elif confidence == "MEDIUM":
-            step_line += "    # ℹ️ a verifier"
+            step_line += "    # ℹ️ à vérifier"
 
         lines.append(step_line)
 
     lines.append("")
+
     for w in mapping_result.get("warnings", []):
         lines.append(f"# ⚠️ {w}")
 
@@ -360,7 +624,7 @@ def generate_robot_script(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  ANALYSE DE QUALITE
+#  ANALYSE DE QUALITÉ
 # ══════════════════════════════════════════════════════════════════════════════
 
 def analyze_mapping_quality(mapping_result: Dict) -> Dict:
@@ -390,3 +654,18 @@ def analyze_mapping_quality(mapping_result: Dict) -> Dict:
         "quality_score":   round(score, 1),
         "unmatched_steps": [s.get("original") for s in unmatched],
     }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  UTILITAIRES
+# ══════════════════════════════════════════════════════════════════════════════
+
+def get_resource_summary() -> str:
+    """Résumé lisible de tous les catalogues actuellement chargés."""
+    if not KNOWN_CATALOGUES:
+        return "📦 Aucun catalogue chargé — cliquez sur Initialiser / Rafraîchir."
+    lines = ["📦 Catalogues chargés :"]
+    for key, cat in KNOWN_CATALOGUES.items():
+        count = len(cat.get("keywords", []))
+        lines.append(f"  • {key} ({count} keywords) → {cat.get('resource_path', '?')}")
+    return "\n".join(lines)
