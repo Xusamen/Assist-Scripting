@@ -304,19 +304,25 @@ RÈGLES DE GÉNÉRATION — RESPECTER STRICTEMENT
 
 R1 — VALEURS CONCRÈTES DANS LE KEYWORD
   Le champ "keyword" du JSON doit contenir les VALEURS RÉELLES, jamais les variables génériques.
-  ✅ CORRECT   : "keyword": "saisis    admin    champ_login"
-  ❌ INCORRECT : "keyword": "saisis    ${{texte}}    ${{nom_image}}"
+  ✅ CORRECT   : "keyword": "saisis\tadmin\tchamp_login"
+  ❌ INCORRECT : "keyword": "saisis\t${{texte}}\t${{nom_image}}"
 
-R2 — FORMAT D'APPEL ROBOT FRAMEWORK
-  Séparer le nom du keyword de ses arguments par 4 espaces.
-  Arguments positionnels dans l'ordre défini par ARGS.
+R2 — SÉPARATEUR : TABULATION (\\t) OBLIGATOIRE
+  Entre le nom du keyword et chaque argument : une TABULATION, pas des espaces, pas des guillemets.
+  ✅ CORRECT   : "saisis\tadmin\tchamp_utilisateur"
+  ✅ CORRECT   : "pause\t4s"
+  ✅ CORRECT   : "clique\tbouton_login"
+  ❌ INCORRECT : "saisis \"admin\" \"champ_utilisateur\""
+  ❌ INCORRECT : "pause \"4s\""
+  ❌ INCORRECT : "clique \"bouton_login\""
+  Les guillemets autour des arguments sont INTERDITS sauf pour les keywords embedded (R3).
 
 R3 — KEYWORD EMBEDDED (syntaxe BDD dans le nom)
   Pour les keywords dont le nom contient les valeurs (ex: saisis "..." dans le champ "..."),
-  interpoler les valeurs DIRECTEMENT dans le nom.
+  interpoler les valeurs DIRECTEMENT dans le nom du keyword.
+  Les guillemets font partie du NOM du keyword, pas des args.
   Exemple : texte="admin", label="label_user"
     → "keyword": "saisis \\"admin\\" dans le champ \\"label_user\\""
-  Ne PAS ajouter d'args séparés.
 
 R4 — NOMS D'IMAGES
   Toujours sans extension .png.
@@ -326,10 +332,23 @@ R5 — ORDRE DE NAVIGATION MODULE (obligatoire, cumulatif)
   selectionne le module → selectionne le sous module → selectionne le sous sous module
   Ne jamais sauter un niveau.
 
-R6 — PRÉFIXES GHERKIN À IGNORER
-  FR : Étant donné / Quand / Lorsque / Alors / Et / Mais / Sachant que
-  EN : Given / When / Then / And / But
-  Ces préfixes ne font PAS partie du keyword. Ignorer les numéros (1. 2. 3.).
+R6 — PRÉFIXES GHERKIN — L'IA LES CHOISIT INTELLIGEMMENT
+  Tu dois attribuer le bon préfixe Gherkin à chaque étape selon sa SÉMANTIQUE :
+    Given  → précondition, initialisation, mise en place du contexte
+    When   → action principale déclenchante (la plus importante du scénario)
+    Then   → assertion, vérification du résultat attendu
+    And    → continuation de l'étape précédente (même nature que la précédente)
+    But    → exception, cas contraire (rare)
+
+  Règles pratiques :
+    • "lance pgetab" → toujours Given (c'est la précondition)
+    • "verification" → toujours Then (c'est l'assertion)
+    • "pause" seul → And (continuation, jamais When ni Then)
+    • Premier "clique" ou "saisis" significatif → When
+    • Les suivants → And
+    • Ne pas mettre Then sur une pause ou un saisis
+
+  Le préfixe est retourné dans le champ "prefix" du JSON.
 
 R7 — RESOURCE D'ORIGINE
   Indiquer dans "module" la clé exacte du catalogue (ex: "PGETAB/pgetab-keywords").
@@ -351,8 +370,18 @@ FORMAT DE SORTIE — JSON STRICT, SANS MARKDOWN
   "resources_used": ["PGETAB/pgetab-keywords"],
   "steps": [
     {{
-      "original":   "texte brut de l'étape",
-      "keyword":    "nom keyword    arg1    arg2",
+      "original":   "je lance l'application",
+      "prefix":     "Given",
+      "keyword":    "lance pgetab",
+      "args":       [],
+      "module":     "PGETAB/pgetab-keywords",
+      "confidence": "HIGH",
+      "matched":    true
+    }},
+    {{
+      "original":   "je saisis admin dans le champ utilisateur",
+      "prefix":     "When",
+      "keyword":    "saisis\tadmin\tchamp_utilisateur",
       "args":       [],
       "module":     "PGETAB/pgetab-keywords",
       "confidence": "HIGH",
@@ -360,6 +389,7 @@ FORMAT DE SORTIE — JSON STRICT, SANS MARKDOWN
     }},
     {{
       "original":   "étape sans correspondance",
+      "prefix":     "And",
       "keyword":    null,
       "args":       [],
       "module":     null,
@@ -372,7 +402,10 @@ FORMAT DE SORTIE — JSON STRICT, SANS MARKDOWN
   "warnings": []
 }}
 
-IMPORTANT : "args" est TOUJOURS [] — les valeurs sont déjà interpolées dans "keyword".
+IMPORTANT :
+  - "args" est TOUJOURS [] — les valeurs sont déjà dans "keyword" séparées par \\t
+  - "prefix" est TOUJOURS renseigné même pour les étapes non mappées
+  - Le séparateur entre keyword et args est \\t (tabulation), JAMAIS des guillemets
 Réponds UNIQUEMENT en JSON valide, sans balises markdown, sans aucun commentaire."""
 
 
@@ -481,37 +514,22 @@ def map_steps_to_keywords(
 #  GÉNÉRATION DU SCRIPT .ROBOT
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _gherkin_prefix(index: int, total: int, step: dict) -> str:
-    """
-    Retourne le préfixe Gherkin selon position et sémantique.
-      index 0       → Given
-      index 1       → When
-      index final   → Then
-      intermédiaire → And
-      1 seule étape → Given
-    """
-    if total == 1:
-        return "Given"
-    if index == 0:
-        return "Given"
-    if index == total - 1:
-        return "Then"
-    if index == 1:
-        return "When"
-    return "And"
-
 
 def _resolve_resource_path(catalogue_key: str) -> str:
     """
     Retourne le chemin Resource relatif pour le bloc *** Settings ***.
-    Priorité : catalogue["resource_path"] > reconstruction depuis le stem.
+
+    Le préfixe projet (ex: "PGETAB/") est une clé interne uniquement.
+    Il ne doit JAMAIS apparaître dans le chemin du script .robot.
 
     Ex: "PGETAB/pgetab-keywords" → "../resources/pgetab-keywords.resource"
+    Ex: "pgetab-keywords"        → "../resources/pgetab-keywords.resource"
     """
     cat = KNOWN_CATALOGUES.get(catalogue_key)
     if cat and cat.get("resource_path"):
+        # resource_path est déjà calculé proprement dans load_project_resources
         return cat["resource_path"]
-    # Reconstruction depuis la clé : prendre la partie après "/"
+    # Fallback : extraire le stem (partie après le dernier "/")
     stem = catalogue_key.split("/")[-1]
     return f"../resources/{stem}.resource"
 
@@ -588,7 +606,6 @@ def generate_robot_script(
     all_steps       = mapping_result.get("steps", [])
     matched_steps   = [s for s in all_steps if s.get("matched", False)]
     unmatched_steps = [s for s in all_steps if not s.get("matched", False)]
-    total_matched   = len(matched_steps)
 
     # Commentaires pour les étapes non mappées
     for step in unmatched_steps:
@@ -599,19 +616,25 @@ def generate_robot_script(
     if unmatched_steps and matched_steps:
         lines.append("")
 
-    # Étapes mappées avec préfixe Gherkin aligné sur 6 caractères
-    for idx, step in enumerate(matched_steps):
+    # Étapes mappées — préfixe Gherkin fourni par l'IA, séparateur TAB
+    for step in matched_steps:
+        # L'IA retourne le préfixe dans step["prefix"]
+        # Fallback "And" si absent (ne devrait pas arriver)
+        prefix     = step.get("prefix", "And").strip()
         keyword    = step.get("keyword", "")
         confidence = step.get("confidence", "HIGH")
-        prefix     = _gherkin_prefix(idx, total_matched, step)
+
+        # Remplacer les séparateurs espaces multiples par TAB dans le keyword
+        # (au cas où l'IA aurait mis des espaces entre keyword et args)
+        keyword_tabbed = re.sub(r" {2,}", "\t", keyword)
 
         prefix_padded = f"{prefix:<6}"
-        step_line = f"    {prefix_padded}{keyword}"
+        step_line = f"    {prefix_padded}{keyword_tabbed}"
 
         if confidence == "LOW":
-            step_line += "    # ⚠️ confiance faible"
+            step_line += "\t# ⚠️ confiance faible"
         elif confidence == "MEDIUM":
-            step_line += "    # ℹ️ à vérifier"
+            step_line += "\t# ℹ️ à vérifier"
 
         lines.append(step_line)
 
