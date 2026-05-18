@@ -29,6 +29,7 @@ from git_logic import (
     list_image_folders,
     create_new_directory,
     upload_image_to_git,
+    parse_image_args_from_resources,
     LOCAL_REPO_PATH,
     IMAGES_DIR,
 )
@@ -161,9 +162,9 @@ def init_session():
         "robot_script":       "",
         "selected_project":   None,
         "projects":           [],
-        # Bibliothèque images
         "show_gallery":       False,
-        "img_upload_key":     0,       # Permet de réinitialiser le file_uploader
+        "img_upload_key":     0,
+        "kw_image_args":      {},       # Permet de réinitialiser le file_uploader
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -236,6 +237,7 @@ def render_sidebar():
                     st.session_state.selected_project  = None
                     st.session_state.keywords_by_module = scan_all_keywords()
                     st.session_state.available_images  = scan_images()
+                    st.session_state.kw_image_args      = parse_image_args_from_resources()
                     for p in st.session_state.projects:
                         ai_engine.load_project_resources(project=p)
                     st.session_state.show_gallery      = False
@@ -260,6 +262,7 @@ def render_sidebar():
                 st.session_state.selected_project   = new_project
                 st.session_state.keywords_by_module = scan_all_keywords(project=new_project)
                 st.session_state.available_images   = scan_images(project=new_project)
+                st.session_state.kw_image_args      = parse_image_args_from_resources(project=new_project)
                 ai_engine.load_project_resources(project=new_project)
                 st.session_state.mapping_result     = None
                 st.session_state.robot_script       = ""
@@ -584,15 +587,15 @@ def render_tab_script():
             "Décrivez vos étapes (Gherkin, SquashTM ou texte libre) :",
             height=180,
             placeholder=(
-                "Given je lance l'application AUTOGES\n"
-                "When je saisis \"admin\" sur l'image \"champ_user\"\n"
-                "Then l'image \"icone_accueil\" doit être visible"
+                "Given lance pgetab\n"
+                "When saisis \"admin\" sur l'image \"champ_user\"\n"
+                "Then verification  icone_accueil "
             ),
             key="user_test_input",
         )
         doc_text = st.text_input(
             "Documentation du test :",
-            placeholder="Ex : Vérifie que l'utilisateur peut se connecter à AUTOGES.",
+            placeholder="Ex : Vérifie que l'utilisateur peut se connecter à pgetab.",
             key="doc_input",
         )
 
@@ -705,6 +708,7 @@ def render_tab_script():
         imgs_ok, imgs_missing = validate_images_in_script(
             st.session_state.robot_script,
             project=st.session_state.selected_project,
+            kw_image_args=st.session_state.kw_image_args,
         )
 
         if not imgs_ok and not imgs_missing:

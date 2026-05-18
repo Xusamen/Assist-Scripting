@@ -265,21 +265,17 @@ def scan_images(project: str = None) -> List[str]:
     return sorted(all_images)
 
 
-def extract_images_from_script(robot_script: str) -> List[str]:
+def extract_images_from_script(robot_script: str, project: str = None, kw_image_args: dict = None) -> List[str]:
     """
-    Extrait les noms d images references dans un script .robot.
-    Gere les deux formats : avec ou sans prefixe Gherkin.
+    Extrait les noms d'images référencées dans un script .robot.
+    Utilise parse_image_args_from_resources() pour construire dynamiquement
+    le dictionnaire {keyword: [index_args_image]}.
     """
     images = set()
 
-    sikuli_kw_image_args = {
-        r"je clique sur le bouton":   [0],
-        r"l.image.*(?:doit|must)":    [0],
-        r"je saisis.*sur l.image":    [1],
-        r"wait until screen contain": [0],
-        r"^click$":                   [0],
-        r"^input text":               [0],
-    }
+    # Dictionnaire dynamique depuis les .resource
+    if kw_image_args is None:
+        kw_image_args = parse_image_args_from_resources(project=project)
 
     gherkin_re = re.compile(
         r'^(Given|When|Then|And|But'
@@ -293,31 +289,55 @@ def extract_images_from_script(robot_script: str) -> List[str]:
         if not stripped or stripped.startswith("#") or stripped.startswith("*"):
             continue
 
+        # Retirer le préfixe Gherkin
         clean = gherkin_re.sub("", stripped).strip()
 
-        # Strategie 1 : extension image citee directement
+        # Stratégie 1 : extension image citée directement dans la ligne
         for f in re.findall(r'[\w\-\.]+\.(?:png|jpg|jpeg|bmp|gif)', clean, re.IGNORECASE):
             images.add(f)
 
-        # Strategie 2 : valeurs entre guillemets selon l index attendu
-        quoted_values = re.findall(r'"([^"]+)"', clean)
-        kw_lower = clean.lower()
-        for pattern, img_indexes in sikuli_kw_image_args.items():
-            if re.search(pattern, kw_lower, re.IGNORECASE):
-                for idx in img_indexes:
-                    if idx < len(quoted_values):
-                        arg = quoted_values[idx].strip()
-                        if arg and not arg.startswith("$"):
-                            if not any(arg.lower().endswith(e)
-                                       for e in (".png", ".jpg", ".jpeg", ".bmp", ".gif")):
-                                arg = arg + ".png"
-                            images.add(arg)
-                break
+        # Stratégie 2 : arguments séparés par des espaces (ex: clique    bouton_login)
+        parts = re.split(r'\s{2,}|\t', clean)
+        kw    = parts[0].strip().lower() if parts else ""
+        args  = [p.strip() for p in parts[1:] if p.strip()]
+
+        if kw in kw_image_args:
+            for idx in kw_image_args[kw]:
+                if idx < len(args):
+                    arg = args[idx].strip('"')
+                    if arg and not arg.startswith("$"):
+                        if not any(arg.lower().endswith(e)
+                                   for e in (".png", ".jpg", ".jpeg", ".bmp", ".gif")):
+                            arg = arg + ".png"
+                        images.add(arg)
+
+        # Stratégie 3 : embedded arguments (ex: saisis "texte" dans le champ "label_nom")
+        for kw_pattern, img_indexes in kw_image_args.items():
+            if '""' not in kw_pattern:
+                continue
+
+            quoted_values = re.findall(r'"([^"]*)"', clean)
+            kw_normalized = re.sub(r'"[^"]*"', '""', clean).strip().lower()
+            kw_pattern_c  = kw_pattern.strip().lower()
+
+            # Comparaison exacte plutôt que startswith
+            if kw_normalized != kw_pattern_c:
+                continue
+
+            for idx in img_indexes:
+                if idx < len(quoted_values):
+                    arg = quoted_values[idx].strip()
+                    if arg and not arg.startswith("$"):
+                        if not any(arg.lower().endswith(e)
+                                   for e in (".png", ".jpg", ".jpeg", ".bmp", ".gif")):
+                            arg = arg + ".png"
+                        images.add(arg)
+            break
 
     return sorted(images)
 
 
-def validate_images_in_script(robot_script: str, project: str = None) -> Tuple[List[str], List[str]]:
+def validate_images_in_script(robot_script: str, project: str = None, kw_image_args: dict = None) -> Tuple[List[str], List[str]]:
     """
     Verifie que les images referencees dans le script existent dans le projet.
 
@@ -348,11 +368,107 @@ def validate_images_in_script(robot_script: str, project: str = None) -> Tuple[L
                 if f.suffix.lower() in extensions:
                     available_names.add(f.name)
 
-    cited   = extract_images_from_script(robot_script)
+    cited   = extract_images_from_script(robot_script, project=project, kw_image_args=kw_image_args)
     ok      = [img for img in cited if img in available_names]
     missing = [img for img in cited if img not in available_names]
     return ok, missing
 
+
+
+def parse_image_args_from_resources(project: str = None) -> dict:
+    """
+    Parse les fichiers .resource du projet pour construire dynamiquement
+    le dictionnaire {keyword: [index_args_image]}.
+
+    - S'arrête dès que la section # Mots-clés Techniques est atteinte
+    - Gère les embedded arguments : saisis "${texte}" dans le champ "${image_label}"
+    - Un argument est image si son nom contient : image, bouton, icone, img, screenshot
+
+    Retourne :
+        {
+            "clique":                [0],
+            "saisis":                [1],
+            "verification":          [0],
+            "selectionne le module": [1],
+            ...
+        }
+    """
+    IMAGE_ARG_KEYWORDS = {"image", "bouton", "icone", "img", "screenshot"}
+
+    resources_root = (
+        LOCAL_REPO_PATH / project / "resources"
+        if project and project != "."
+        else LOCAL_REPO_PATH / "resources"
+    )
+
+    kw_image_args = {}
+
+    if not resources_root.exists():
+        return kw_image_args
+
+    for resource_file in resources_root.rglob("*.resource"):
+        current_kw_name = None
+        current_args    = []
+        in_functional   = False
+        stop_parsing    = False
+
+        with open(resource_file, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                raw      = line.rstrip()
+                stripped = raw.strip()
+
+                # Stop dès qu'on atteint la section technique
+                if "Mots-clés Techniques" in stripped or "Mots-cles Techniques" in stripped:
+                    stop_parsing = True
+                    break
+
+                # Début de la section fonctionnelle
+                if "Keywords Fonctionnel" in stripped:
+                    in_functional = True
+                    continue
+
+                if not in_functional:
+                    continue
+
+                # Ignorer commentaires et lignes vides
+                if not stripped or stripped.startswith("#"):
+                    current_kw_name = None
+                    current_args    = []
+                    continue
+
+                # Ligne indentée → corps du keyword
+                if raw.startswith(" ") or raw.startswith("\t"):
+                    if stripped.startswith("[Arguments]"):
+                        args_part = stripped.replace("[Arguments]", "").strip()
+
+                        # Arguments classiques : ${nom_image}
+                        classic_args = re.findall(r'\$\{(\w+)\}', args_part)
+
+                        # Arguments embedded dans le nom du keyword : "${image_label}"
+                        embedded_args = []
+                        if current_kw_name:
+                            embedded_args = re.findall(r'\$\{(\w+)\}', current_kw_name)
+
+                        # Fusion : embedded en premier, puis classiques
+                        all_args = embedded_args + classic_args
+
+                        img_indexes = [
+                            idx for idx, arg in enumerate(all_args)
+                            if any(kw in arg.lower() for kw in IMAGE_ARG_KEYWORDS)
+                        ]
+
+                        if img_indexes and current_kw_name:
+                            # Normaliser le nom : retirer les parties embedded "${...}"
+                            kw_clean = re.sub(r'"\$\{[^}]+\}"', '""', current_kw_name).strip().lower()
+                            kw_image_args[kw_clean] = img_indexes
+
+                else:
+                    # Nouvelle définition de keyword
+                    if not stripped.startswith("*"):
+                        current_kw_name = stripped
+                        current_args    = []
+
+    return kw_image_args
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  GESTION DE L'ARBORESCENCE IMAGES  (nouvelles fonctions v2)
