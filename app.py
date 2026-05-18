@@ -8,10 +8,15 @@ Objectif 3 : Bibliothèque images avec navigation, creation de dossiers, upload 
 """
 
 import os
-import hashlib
+import bcrypt  
 from pathlib import Path
 
 import streamlit as st
+import ai_engine
+
+import logging
+logging.basicConfig(level=logging.DEBUG)
+logging.getLogger("ai_engine").setLevel(logging.DEBUG)
 
 from git_logic import (
     clone_or_pull_repo,
@@ -88,47 +93,52 @@ CSS = """
     border:1px solid var(--border);border-radius:16px;}
   .login-title{font-family:'JetBrains Mono',monospace;font-size:1.6rem;font-weight:700;
     background:linear-gradient(135deg,var(--accent),var(--accent2));
-    -webkit-background-clip:text;-webkit-text-fill-color:transparent;text-align:center;margin-bottom:0.3rem;}
+    -webkit-background-clip:text;-webkit-text-fill-color:transparent;text-align:center;margin-bottom:0.3rem;margin-top: 2rem;}
   .login-sub{color:var(--muted);font-size:0.85rem;text-align:center;margin-bottom:1.5rem;}
   /* Galerie images */
   .img-caption{font-size:0.7rem;color:var(--muted);text-align:center;margin-top:0.3rem;word-break:break-all;line-height:1.3;}
   .img-name{font-weight:600;color:var(--text);font-size:0.75rem;}
   .folder-chip{display:inline-block;background:var(--bg-card2);border:1px solid var(--border);
     border-radius:6px;padding:2px 8px;font-size:0.7rem;color:var(--accent);font-family:monospace;margin-right:4px;}
+  .rb-title_v2{font-family:'JetBrains Mono',monospace;font-size:2rem;font-weight:700;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:0.2rem;
+    margin-top: 2rem;}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  AUTHENTIFICATION SHA-256
+#  AUTHENTIFICATION BCRYPT
 # ══════════════════════════════════════════════════════════════════════════════
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _check_password(plain: str, hashed: str) -> bool:          # ← REMPLACE _sha256
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
 
 
 def show_login_page():
-    st.markdown(
-        '<div class="login-wrap">'
-        '<p class="login-title">🤖 Assist-Scripting</p>'
-        '<p class="login-sub">Identifiez-vous pour accéder à l&apos;application</p>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    _, col, _ = st.columns([1, 2, 1])
+    _, col, _ = st.columns([1.5, 2, 1.5])
     with col:
+        st.markdown(
+            '<p class="login-title">🤖 Assist-Scripting</p>'
+            '<p class="login-sub">Identifiez-vous pour accéder à l\'assistant</p>',
+            unsafe_allow_html=True,
+        )
+        st.markdown('<div style="margin-top: 50px;">', unsafe_allow_html=True)
         with st.form("login_form"):
-            username = st.text_input("Identifiant", placeholder="Votre identifiant")
-            password = st.text_input("Mot de passe", type="password", placeholder="Votre mot de passe")
+            username = st.text_input("Identifiant", placeholder="identifiant")
+            password = st.text_input("Mot de passe", type="password", placeholder="mot de passe")
             submit   = st.form_submit_button("Se connecter", use_container_width=True)
-
+        st.markdown('</div>', unsafe_allow_html=True)
         if submit:
             exp_user = os.environ.get("AUTH_USER_HASH", "").strip()
             exp_pass = os.environ.get("AUTH_PASS_HASH", "").strip()
             if not exp_user or not exp_pass:
                 st.error("❌ Variables AUTH_USER_HASH / AUTH_PASS_HASH manquantes dans le .env")
-            elif _sha256(username) == exp_user and _sha256(password) == exp_pass:
+            elif _check_password(username, exp_user) and _check_password(password, exp_pass):
                 st.session_state.authenticated = True
                 st.rerun()
             else:
@@ -172,47 +182,48 @@ if not st.session_state.authenticated:
 
 def render_sidebar():
     with st.sidebar:
-        st.markdown("### 🤖 Assist-Scripting")
-        st.markdown(f"*Moteur : **{AI_LABEL}***")
+        st.markdown(
+                    f"""
+                    <div style="margin-top: -50px; margin-bottom: 8px;">
+                        <h3 style="margin-bottom: 2px;">🤖 Assist-Scripting</h3>
+                        <p style="margin-top: 0; font-size: 0.8em; color: gray;">
+                            <em>Moteur : <strong>{AI_LABEL}</strong></em>
+                        </p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
         st.markdown("---")
 
-        if st.button("Déconnexion", use_container_width=True):
-            for k in ["authenticated", "repo_ready", "mapping_result", "robot_script", "repo_message"]:
-                if k in ("authenticated", "repo_ready"):
-                    st.session_state[k] = False
-                elif k == "mapping_result":
-                    st.session_state[k] = None
-                else:
-                    st.session_state[k] = ""
-            st.rerun()
-
-        st.markdown("---")
         git_url   = os.environ.get("GIT_REPO_URL", "")
         git_token = os.environ.get("GIT_TOKEN", "")
-        st.markdown("**Configuration**")
+        ok_ai, _ = check_ai_available()
 
-        c1, c2 = st.columns([1, 3])
-        with c1:
-            st.markdown("Git")
-        with c2:
-            st.markdown(
-                '<span class="pill pill-green">✓ Configuré</span>'
-                if git_url and git_token
-                else '<span class="pill pill-red">✗ Manquant</span>',
-                unsafe_allow_html=True,
-            )
+        git_pill = (
+            '<span class="pill pill-green">✓ Configuré</span>'
+            if git_url and git_token
+            else '<span class="pill pill-red">✗ Manquant</span>'
+        )
+        ai_pill = (
+            '<span class="pill pill-green">✓ Opérationnel</span>'
+            if ok_ai
+            else '<span class="pill pill-red">✗ Inaccessible</span>'
+        )
 
-        c1, c2 = st.columns([1, 3])
-        with c1:
-            st.markdown("IA")
-        with c2:
-            ok_ai, _ = check_ai_available()
-            st.markdown(
-                '<span class="pill pill-green">✓ Opérationnel</span>'
-                if ok_ai
-                else '<span class="pill pill-red">✗ Inaccessible</span>',
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+                    f"""
+                    <div style="font-size: 0.75em;">
+                        <strong>Configuration</strong>
+                        <div style="margin-top: 6px; margin-bottom: 6px;">
+                            <span>Git &nbsp;</span>{git_pill}
+                        </div>
+                        <div style="margin-bottom: 10px;">
+                            <span>IA &nbsp;&nbsp;</span>{ai_pill}
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
         st.markdown("---")
         if st.button("Initialiser / Rafraîchir", use_container_width=True):
@@ -225,6 +236,8 @@ def render_sidebar():
                     st.session_state.selected_project  = None
                     st.session_state.keywords_by_module = scan_all_keywords()
                     st.session_state.available_images  = scan_images()
+                    for p in st.session_state.projects:
+                        ai_engine.load_project_resources(project=p)
                     st.session_state.show_gallery      = False
                 else:
                     st.session_state.repo_ready = False
@@ -247,6 +260,7 @@ def render_sidebar():
                 st.session_state.selected_project   = new_project
                 st.session_state.keywords_by_module = scan_all_keywords(project=new_project)
                 st.session_state.available_images   = scan_images(project=new_project)
+                ai_engine.load_project_resources(project=new_project)
                 st.session_state.mapping_result     = None
                 st.session_state.robot_script       = ""
                 st.session_state.show_gallery       = False
@@ -277,6 +291,17 @@ def render_sidebar():
                 st.markdown(f"**Modules — {proj_label}**")
                 for mod, kws in st.session_state.keywords_by_module.items():
                     st.markdown(f"• `{mod}` ({len(kws)} kw)")
+
+        st.markdown("---")
+        if st.button("Déconnexion", use_container_width=True):
+            for k in ["authenticated", "repo_ready", "mapping_result", "robot_script", "repo_message"]:
+                if k in ("authenticated", "repo_ready"):
+                    st.session_state[k] = False
+                elif k == "mapping_result":
+                    st.session_state[k] = None
+                else:
+                    st.session_state[k] = ""
+            st.rerun()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -612,17 +637,18 @@ def render_tab_script():
             if not ok_ai:
                 st.error(msg_ai)
             else:
-                filtered = {m: keywords_by_module[m] for m in selected_modules if m in keywords_by_module}
                 with st.spinner(f"🧠 Analyse via {AI_LABEL}..."):
-                    result, error = map_steps_to_keywords(user_text, filtered)
+                    result, error = map_steps_to_keywords(
+                        user_text,
+                        selected_resource_names=selected_modules,
+                    )
                 if error:
                     st.error(error)
                 else:
                     st.session_state.mapping_result = result
                     st.session_state.robot_script   = generate_robot_script(
                         result,
-                        selected_modules,
-                        keywords_by_module=filtered,
+                        selected_resource_names=selected_modules,
                         documentation=doc_text,
                     )
 
@@ -774,9 +800,9 @@ def render_tab_script():
 def main():
     render_sidebar()
 
-    st.markdown('<p class="rb-title">🤖 Assist-Scripting</p>', unsafe_allow_html=True)
+    st.markdown('<p class="rb-title_v2">🤖 Assist-Scripting</p>', unsafe_allow_html=True)
     st.markdown(
-        '<p class="rb-subtitle">Transformez vos cas de test en scripts Robot Framework</p>',
+        '<p class="rb-subtitle">Transforme tes cas de test en scripts Robot Framework</p>',
         unsafe_allow_html=True,
     )
 
@@ -795,7 +821,7 @@ def main():
         return
 
     # ── Navigation par onglets ────────────────────────────────────────────────
-    tab_script, tab_images = st.tabs(["📝 Générer un script", "🖼️ Bibliothèque Images"])
+    tab_script, tab_images = st.tabs(["Générer un script", "Bibliothèque Images"])
 
     with tab_script:
         render_tab_script()

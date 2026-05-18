@@ -1,20 +1,21 @@
-version: "3.9"
-
 services:
-  robot-bridge-gemini:
+  assist-scripting:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: robot-bridge-gemini
+    container_name: assist-scripting
     ports:
       - "8501:8501"
     environment:
       - GIT_REPO_URL=${GIT_REPO_URL}
       - GIT_TOKEN=${GIT_TOKEN}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-1.5-flash}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - AUTH_USER_HASH=${AUTH_USER}
+      - AUTH_PASS_HASH=${AUTH_PASS}
     volumes:
-      - robot_repo_cache_gemini:/tmp/robot_repo
+      - assist_scripting_repo_cache:/tmp/robot_repo
+      - ./meta:/app/meta
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
@@ -24,5 +25,5 @@ services:
       start_period: 15s
 
 volumes:
-  robot_repo_cache_gemini:
+  assist_scripting_repo_cache:
     driver: local

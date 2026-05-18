@@ -1,14 +1,11 @@
-# Robot Bridge — VERSION GEMINI (google-genai SDK)
-# ══════════════════════════════════════════════════
-
-# Interface Web
 streamlit==1.35.0
 
-# Gestion Git
 gitpython==3.1.43
 
-# SDK Google Gemini (officiel)
 google-genai>=0.8.0
 
-# Utilitaires
 python-dotenv==1.0.1
+
+filelock
+
+bcrypt

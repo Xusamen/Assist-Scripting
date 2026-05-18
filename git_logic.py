@@ -19,11 +19,13 @@ from typing import Dict, List, Tuple, Optional
 
 import git
 from git import Repo, GitCommandError, InvalidGitRepositoryError
+from filelock import FileLock, Timeout
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 LOCAL_REPO_PATH = Path("/tmp/robot_repo")
+REPO_LOCK      = FileLock("/tmp/robot_repo.lock", timeout=30)
 RESOURCES_DIR   = "resources"
 IMAGES_DIR      = "images"
 TESTS_DIR       = "scripts"
@@ -73,38 +75,44 @@ def clone_or_pull_repo() -> Tuple[Optional[Repo], str]:
 
     auth_url = _build_authenticated_url(repo_url, token)
 
-    if not LOCAL_REPO_PATH.exists():
-        try:
-            logger.info(f"Clonage du depot vers {LOCAL_REPO_PATH}...")
-            repo = Repo.clone_from(auth_url, LOCAL_REPO_PATH)
-            return repo, f"✅ Depot clone avec succes depuis `{repo_url}`"
-        except GitCommandError as e:
-            return None, f"❌ Echec du clonage : `{e.stderr.strip()}`"
+    try:                                          # ← AJOUT
+        with REPO_LOCK:                           # ← AJOUT
 
-    try:
-        repo = Repo(LOCAL_REPO_PATH)
-        with repo.remotes.origin.config_writer as cw:
-            cw.set("url", auth_url)
+            if not LOCAL_REPO_PATH.exists():
+                try:
+                    logger.info(f"Clonage du depot vers {LOCAL_REPO_PATH}...")
+                    repo = Repo.clone_from(auth_url, LOCAL_REPO_PATH)
+                    return repo, f"✅ Depot clone avec succes depuis `{repo_url}`"
+                except GitCommandError as e:
+                    return None, f"❌ Echec du clonage : `{e.stderr.strip()}`"
 
-        logger.info("Depot existant — fetch + reset --hard...")
-        repo.remotes.origin.fetch()
-        branch = repo.active_branch.name
-        repo.git.reset("--hard", f"origin/{branch}")
+            try:
+                repo = Repo(LOCAL_REPO_PATH)
+                with repo.remotes.origin.config_writer as cw:
+                    cw.set("url", auth_url)
 
-        sha = repo.head.commit.hexsha[:7]
-        return repo, f"✅ Depot synchronise sur `{branch}` @ `{sha}`"
+                logger.info("Depot existant — fetch + reset --hard...")
+                repo.remotes.origin.fetch()
+                branch = repo.active_branch.name
+                repo.git.reset("--hard", f"origin/{branch}")
 
-    except InvalidGitRepositoryError:
-        import shutil
-        logger.warning("Depot corrompu — suppression et re-clonage...")
-        shutil.rmtree(LOCAL_REPO_PATH, ignore_errors=True)
-        try:
-            repo = Repo.clone_from(auth_url, LOCAL_REPO_PATH)
-            return repo, f"✅ Depot re-clone avec succes depuis `{repo_url}`"
-        except GitCommandError as e:
-            return None, f"❌ Echec du re-clonage : `{e.stderr.strip()}`"
-    except GitCommandError as e:
-        return None, f"❌ Echec du pull : `{e.stderr.strip()}`"
+                sha = repo.head.commit.hexsha[:7]
+                return repo, f"✅ Depot synchronise sur `{branch}` @ `{sha}`"
+
+            except InvalidGitRepositoryError:
+                import shutil
+                logger.warning("Depot corrompu — suppression et re-clonage...")
+                shutil.rmtree(LOCAL_REPO_PATH, ignore_errors=True)
+                try:
+                    repo = Repo.clone_from(auth_url, LOCAL_REPO_PATH)
+                    return repo, f"✅ Depot re-clone avec succes depuis `{repo_url}`"
+                except GitCommandError as e:
+                    return None, f"❌ Echec du re-clonage : `{e.stderr.strip()}`"
+            except GitCommandError as e:
+                return None, f"❌ Echec du pull : `{e.stderr.strip()}`"
+
+    except Timeout:                               # ← AJOUT
+        return None, "⏳ Une autre opération Git est en cours — réessayez dans quelques secondes."
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -572,32 +580,38 @@ def push_robot_file(
         filename += ".robot"
     filename = re.sub(r'[^\w\-_\. ]', '_', filename).replace(" ", "_")
 
-    try:
-        repo       = Repo(LOCAL_REPO_PATH)
-        tests_path = _ensure_tests_dir(repo, project=project)
-        file_path  = tests_path / filename
+    try:                                          # ← AJOUT
+        with REPO_LOCK:                           # ← AJOUT
 
-        file_path.write_text(robot_script, encoding="utf-8")
+            try:
+                repo       = Repo(LOCAL_REPO_PATH)
+                tests_path = _ensure_tests_dir(repo, project=project)
+                file_path  = tests_path / filename
 
-        relative_path = f"{project}/{TESTS_DIR}/{filename}"
-        repo.index.add([relative_path])
+                file_path.write_text(robot_script, encoding="utf-8")  # ← maintenant protégé
 
-        if not repo.index.diff("HEAD") and not repo.untracked_files:
-            return True, "ℹ️ Aucun changement detecte — fichier deja a jour."
+                relative_path = f"{project}/{TESTS_DIR}/{filename}"
+                repo.index.add([relative_path])
 
-        repo.index.commit(commit_message)
-        push_info = repo.remotes.origin.push()
+                if not repo.index.diff("HEAD") and not repo.untracked_files:
+                    return True, "ℹ️ Aucun changement detecte — fichier deja a jour."
 
-        for info in push_info:
-            if info.flags & info.ERROR:
-                return False, f"❌ Erreur push : {info.summary}"
+                repo.index.commit(commit_message)
+                push_info = repo.remotes.origin.push()
 
-        return True, f"✅ `{filename}` poussé avec succès dans `/{project}/scripts/`"
+                for info in push_info:
+                    if info.flags & info.ERROR:
+                        return False, f"❌ Erreur push : {info.summary}"
 
-    except GitCommandError as e:
-        return False, f"❌ Erreur Git : `{e.stderr.strip()}`"
-    except Exception as e:
-        return False, f"❌ Erreur inattendue : `{str(e)}`"
+                return True, f"✅ `{filename}` poussé avec succès dans `/{project}/scripts/`"
+
+            except GitCommandError as e:
+                return False, f"❌ Erreur Git : `{e.stderr.strip()}`"
+            except Exception as e:
+                return False, f"❌ Erreur inattendue : `{str(e)}`"
+
+    except Timeout:                               # ← AJOUT
+        return False, "⏳ Une autre opération Git est en cours — réessayez dans quelques secondes."
 
 
 # ══════════════════════════════════════════════════════════════════════════════

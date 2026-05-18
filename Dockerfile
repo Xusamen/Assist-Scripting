@@ -1,11 +1,11 @@
 # ══════════════════════════════════════════════════════════════════════════════
-#  Robot Bridge — VERSION GEMINI
+#  Assist-Scripting — VERSION GEMINI
 #  Base : python:3.11-slim | Port : 8501
 # ══════════════════════════════════════════════════════════════════════════════
 
 FROM python:3.11-slim
 
-LABEL description="Robot Bridge - Google Gemini edition"
+LABEL description="Assist-Scripting - Google Gemini edition"
 LABEL version="3.0.0"
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -13,7 +13,7 @@ ENV PYTHONUNBUFFERED=1
 ENV GIT_REPO_URL=""
 ENV GIT_TOKEN=""
 ENV GEMINI_API_KEY=""
-ENV GEMINI_MODEL="gemini-1.5-flash"
+ENV GEMINI_MODEL="gemini-2.5-flash"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl \
