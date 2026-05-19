@@ -419,38 +419,33 @@ def parse_image_args_from_resources(project: str = None) -> dict:
 
                 # Stop dès qu'on atteint la section technique
                 if "Mots-clés Techniques" in stripped or "Mots-cles Techniques" in stripped:
-                    stop_parsing = True
-                    break
+                    break  # B3 — stop_parsing supprimé, break suffit
 
-                # Début de la section fonctionnelle
-                if "Keywords Fonctionnel" in stripped:
-                    in_functional = True
-                    continue
-
-                if not in_functional:
-                    continue
-
-                # Ignorer commentaires et lignes vides
+                # Ignorer commentaires et lignes vides (remonté avant les tests de section)
                 if not stripped or stripped.startswith("#"):
                     current_kw_name = None
                     current_args    = []
+                    continue
+
+                # B2 + B4 — Gestion des headers RF (*** ... ***)
+                if re.match(r'^\*+\s*(Settings?|Variables?|Test Cases?|Tasks?|Keywords?)\s*\*+', stripped, re.IGNORECASE):
+                    if re.search(r'keywords\s+fonctionnel', stripped, re.IGNORECASE):
+                        in_functional = True   # B4 : case-insensitive
+                    else:
+                        in_functional = False  # B2 : reset sur tout autre header
+                        current_kw_name = None
+                    continue
+
+                if not in_functional:
                     continue
 
                 # Ligne indentée → corps du keyword
                 if raw.startswith(" ") or raw.startswith("\t"):
                     if stripped.startswith("[Arguments]"):
                         args_part = stripped.replace("[Arguments]", "").strip()
-
-                        # Arguments classiques : ${nom_image}
-                        classic_args = re.findall(r'\$\{(\w+)\}', args_part)
-
-                        # Arguments embedded dans le nom du keyword : "${image_label}"
-                        embedded_args = []
-                        if current_kw_name:
-                            embedded_args = re.findall(r'\$\{(\w+)\}', current_kw_name)
-
-                        # Fusion : embedded en premier, puis classiques
-                        all_args = embedded_args + classic_args
+                        classic_args  = re.findall(r'\$\{(\w+)\}', args_part)
+                        embedded_args = re.findall(r'\$\{(\w+)\}', current_kw_name) if current_kw_name else []
+                        all_args = embedded_args if embedded_args else classic_args  # B1 déjà OK
 
                         img_indexes = [
                             idx for idx, arg in enumerate(all_args)
@@ -458,12 +453,9 @@ def parse_image_args_from_resources(project: str = None) -> dict:
                         ]
 
                         if img_indexes and current_kw_name:
-                            # Normaliser le nom : retirer les parties embedded "${...}"
                             kw_clean = re.sub(r'"\$\{[^}]+\}"', '""', current_kw_name).strip().lower()
                             kw_image_args[kw_clean] = img_indexes
-
                 else:
-                    # Nouvelle définition de keyword
                     if not stripped.startswith("*"):
                         current_kw_name = stripped
                         current_args    = []

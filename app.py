@@ -105,6 +105,7 @@ CSS = """
     background:linear-gradient(135deg,var(--accent),var(--accent2));
     -webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:0.2rem;
     margin-top: 2rem;}
+    .rb-card-title_v2{font-size:1.0rem;font-weight:600;text-transform:uppercase;letter-spacing:0.1em;color:var(--muted);margin-bottom:0.8rem;}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -164,7 +165,7 @@ def init_session():
         "projects":           [],
         "show_gallery":       False,
         "img_upload_key":     0,
-        "kw_image_args":      {},       # Permet de réinitialiser le file_uploader
+        "kw_image_args":      {},
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -396,12 +397,12 @@ def render_tab_images():
     st.markdown('<p class="rb-title" style="font-size:1.4rem;">🖼️ Bibliothèque Images</p>', unsafe_allow_html=True)
 
     if not lib_enabled:
-        st.info("ℹ️ Sélectionnez un projet spécifique dans la barre latérale pour gérer les images.")
+        st.info("Sélectionnez un projet spécifique dans la barre latérale pour gérer les images.")
         return
 
     # ── Navigation : sélection du dossier cible ──────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
-    st.markdown('<p class="rb-card-title">📁 Navigation — Dossier cible</p>', unsafe_allow_html=True)
+    st.markdown('<p class="rb-card-title_v2">📁 Navigation — Dossier cible</p>', unsafe_allow_html=True)
 
     folders = list_image_folders(project)
 
@@ -438,7 +439,7 @@ def render_tab_images():
 
     # ── Organisation : créer un sous-dossier ─────────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
-    st.markdown('<p class="rb-card-title">➕ Créer un nouveau dossier</p>', unsafe_allow_html=True)
+    st.markdown('<p class="rb-card-title_v2">➕ Créer un nouveau dossier</p>', unsafe_allow_html=True)
 
     col_name, col_btn = st.columns([4, 1])
     with col_name:
@@ -449,7 +450,7 @@ def render_tab_images():
             label_visibility="collapsed",
         )
     with col_btn:
-        create_btn = st.button("➕ Créer", use_container_width=True, key="btn_create_folder")
+        create_btn = st.button("Créer un dossier", use_container_width=True, key="btn_create_folder")
 
     st.caption(
         f"Sera créé dans : `{display_path}{new_folder_name}/`"
@@ -473,7 +474,7 @@ def render_tab_images():
 
     # ── Upload : envoyer une image PNG ────────────────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
-    st.markdown('<p class="rb-card-title">⬆️ Upload d\'image PNG</p>', unsafe_allow_html=True)
+    st.markdown('<p class="rb-card-title_v2">⬆️ Upload d\'image PNG</p>', unsafe_allow_html=True)
 
     uploaded_file = st.file_uploader(
         f"Déposer une image `.png` → `{display_path}`",
@@ -491,7 +492,7 @@ def render_tab_images():
             st.markdown(f"**Taille :** {uploaded_file.size / 1024:.1f} Ko")
             st.markdown(f"**Destination :** `{display_path}{uploaded_file.name}`")
 
-            upload_btn = st.button("⬆️ Envoyer vers Git", use_container_width=True, key="btn_upload_img")
+            upload_btn = st.button("Envoyer vers Git", use_container_width=True, key="btn_upload_img")
             if upload_btn:
                 uploaded_file.seek(0)
                 with st.spinner("Upload et push en cours..."):
@@ -510,16 +511,16 @@ def render_tab_images():
 
     # ── Galerie à la demande (lazy-loading) ──────────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
-    st.markdown('<p class="rb-card-title">🖼️ Galerie du projet</p>', unsafe_allow_html=True)
+    st.markdown('<p class="rb-card-title_v2">🖼️ Galerie du projet</p>', unsafe_allow_html=True)
 
     if not st.session_state.show_gallery:
         total_imgs = len(st.session_state.available_images)
         st.caption(f"{total_imgs} image(s) disponible(s) dans le projet (tous dossiers).")
-        if st.button("🔍 Afficher la galerie", key="btn_show_gallery"):
+        if st.button("Afficher la galerie", key="btn_show_gallery"):
             st.session_state.show_gallery = True
             st.rerun()
     else:
-        if st.button("🙈 Masquer la galerie", key="btn_hide_gallery"):
+        if st.button("Masquer la galerie", key="btn_hide_gallery"):
             st.session_state.show_gallery = False
             st.rerun()
 
@@ -539,7 +540,7 @@ def render_tab_images():
                     image_entries.append((rel, f))
 
         if not image_entries:
-            st.info("ℹ️ Aucune image trouvée dans ce projet.")
+            st.info("Aucune image trouvée dans ce projet.")
         else:
             st.caption(f"**{len(image_entries)}** image(s) — affichage en grille 4 colonnes")
             cols = st.columns(4)

@@ -789,10 +789,10 @@ def generate_robot_script(
     *** Test Cases ***
     Nom du cas de test
         [Documentation]    Automatisation du cas de test  <description>
-        Given  lance pgetab
-        When   clique    bouton_connexion
-        And    saisis    admin    champ_login
-        Then   verification    icone_accueil
+        Given lance pgetab
+        When clique    bouton_connexion
+        And saisis    admin    champ_login
+        Then verification    icone_accueil
     """
     lines = []
 
@@ -861,8 +861,8 @@ def generate_robot_script(
         # (au cas où l'IA aurait mis des espaces entre keyword et args)
         keyword_tabbed = re.sub(r" {2,}", "\t", keyword)
 
-        prefix_padded = f"{prefix:<6}"
-        step_line = f"    {prefix_padded}{keyword_tabbed}"
+
+        step_line = f"    {prefix} {keyword_tabbed}"
 
         if confidence == "LOW":
             step_line += "\t# ⚠️ confiance faible"
