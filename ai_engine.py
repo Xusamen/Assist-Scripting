@@ -159,8 +159,9 @@ def load_project_resources(project: str = None) -> List[str]:
         return []
 
     for resource_file in sorted(resources_path.glob("*.resource")):
+        rel           = resource_file.relative_to(resources_path).with_suffix("")
         stem        = resource_file.stem          # ex: "pgetab-keywords"
-        catalogue_key = f"{key_prefix}{stem}"     # ex: "PGETAB/pgetab-keywords"
+        catalogue_key = f"{key_prefix}{rel}"     # ex: "PGETAB/pgetab-keywords"
 
         # 1. Parser les keywords depuis le .resource (via git_logic)
         parsed_keywords = parse_keywords_from_resource(resource_file)
@@ -185,7 +186,7 @@ def load_project_resources(project: str = None) -> List[str]:
         ]
 
         # 5. Construire le chemin Resource relatif pour le bloc *** Settings ***
-        resource_path_rel = f"../resources/{stem}.resource"
+        resource_path_rel = f"../resources/{rel}.resource"
 
         # 6. Enregistrer dans KNOWN_CATALOGUES
         _get_catalogues()[catalogue_key] = {

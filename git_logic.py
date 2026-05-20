@@ -216,8 +216,8 @@ def scan_all_keywords(project: str = None) -> Dict[str, List[Dict]]:
         if not resources_path.exists():
             continue
 
-        for resource_file in sorted(resources_path.glob("*.resource")):
-            module_key = f"{prefix}{resource_file.stem}"
+        for resource_file in sorted(resources_path.rglob("*.resource")):
+            module_key = f"{prefix}{resource_file.relative_to(resources_path).with_suffix('')}"
             keywords   = parse_keywords_from_resource(resource_file)
             if keywords:
                 result[module_key] = keywords
@@ -374,91 +374,149 @@ def validate_images_in_script(robot_script: str, project: str = None, kw_image_a
     return ok, missing
 
 
-
 def parse_image_args_from_resources(project: str = None) -> dict:
     """
     Parse les fichiers .resource du projet pour construire dynamiquement
     le dictionnaire {keyword: [index_args_image]}.
 
     - S'arrête dès que la section # Mots-clés Techniques est atteinte
+    - Parse uniquement les keywords fonctionnels (# Keywords Fonctionnel ou *** Keywords Fonctionnel ***)
     - Gère les embedded arguments : saisis "${texte}" dans le champ "${image_label}"
+    - Gère les keywords embedded sans bloc [Arguments]
     - Un argument est image si son nom contient : image, bouton, icone, img, screenshot
+    - Merge les index si un keyword est défini dans plusieurs .resource
 
     Retourne :
         {
             "clique":                [0],
             "saisis":                [1],
             "verification":          [0],
-            "selectionne le module": [1],
-            ...
+            'saisis "" dans le champ ""': [1],
         }
     """
     IMAGE_ARG_KEYWORDS = {"image", "bouton", "icone", "img", "screenshot"}
 
-    resources_root = (
-        LOCAL_REPO_PATH / project / "resources"
-        if project and project != "."
-        else LOCAL_REPO_PATH / "resources"
-    )
-
     kw_image_args = {}
 
-    if not resources_root.exists():
-        return kw_image_args
+    projects_to_scan = [project] if project is not None else get_projects()
 
-    for resource_file in resources_root.rglob("*.resource"):
-        current_kw_name = None
-        current_args    = []
-        in_functional   = False
-        stop_parsing    = False
+    def _normalize_kw_name(kw_name: str) -> str:
+        """Normalise un nom de keyword en remplaçant les variables par \"\"."""
+        # Passe 1 : "${var}" (quoté)  → ""
+        result = re.sub(r'"\$\{[^}]+\}"', '""', kw_name)
+        # Passe 2 : ${var} (non quoté) → ""  (couvre les embedded sans guillemets)
+        result = re.sub(r'\$\{[^}]+\}', '""', result)
+        return result.strip().lower()
 
-        with open(resource_file, encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                raw      = line.rstrip()
-                stripped = raw.strip()
+    def _try_save_embedded(kw_name: str | None) -> None:
+        """
+        Sauvegarde un keyword embedded qui n'a pas de bloc [Arguments] explicite.
+        Appelé à chaque transition de contexte (nouveau keyword, section, ligne vide).
+        """
+        if not kw_name:
+            return
+        embedded = re.findall(r'\$\{(\w+)\}', kw_name)
+        if not embedded:
+            return
+        kw_clean = _normalize_kw_name(kw_name)
+        if kw_clean in kw_image_args:       # déjà sauvegardé via [Arguments]
+            return
+        img_indexes = [
+            i for i, a in enumerate(embedded)
+            if any(k in a.lower() for k in IMAGE_ARG_KEYWORDS)
+        ]
+        if img_indexes:
+            kw_image_args[kw_clean] = img_indexes
 
-                # Stop dès qu'on atteint la section technique
-                if "Mots-clés Techniques" in stripped or "Mots-cles Techniques" in stripped:
-                    break  # B3 — stop_parsing supprimé, break suffit
+    def _save_with_merge(kw_clean: str, img_indexes: list) -> None:
+        """
+        Sauvegarde les index image en mergant si le keyword existe déjà
+        (défini dans plusieurs .resource). — Correctif A4
+        """
+        if kw_clean in kw_image_args:
+            merged = sorted(set(kw_image_args[kw_clean]) | set(img_indexes))
+            kw_image_args[kw_clean] = merged
+        else:
+            kw_image_args[kw_clean] = img_indexes
 
-                # Ignorer commentaires et lignes vides (remonté avant les tests de section)
-                if not stripped or stripped.startswith("#"):
-                    current_kw_name = None
-                    current_args    = []
-                    continue
+    for proj in projects_to_scan:
+        resources_root = (
+            LOCAL_REPO_PATH / RESOURCES_DIR
+            if proj == "."
+            else LOCAL_REPO_PATH / proj / RESOURCES_DIR
+        )
+        if not resources_root.exists():
+            continue
 
-                # B2 + B4 — Gestion des headers RF (*** ... ***)
-                if re.match(r'^\*+\s*(Settings?|Variables?|Test Cases?|Tasks?|Keywords?)\s*\*+', stripped, re.IGNORECASE):
+        for resource_file in resources_root.rglob("*.resource"):
+            current_kw_name = None
+            in_functional   = False
+
+            with open(resource_file, encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    raw      = line.rstrip()
+                    stripped = raw.strip()
+
+                    # 1. Arrêt technique — avant tout
+                    #    Attrape aussi "# Mots-clés Techniques" (commentaire)
+                    if "Mots-clés Techniques" in stripped or "Mots-cles Techniques" in stripped:
+                        _try_save_embedded(current_kw_name)
+                        break
+
+                    # 2. Début section fonctionnelle — AVANT le filtre commentaires
+                    #    Attrape : "# Keywords Fonctionnel", "*** Keywords Fonctionnel ***", etc.
                     if re.search(r'keywords\s+fonctionnel', stripped, re.IGNORECASE):
-                        in_functional = True   # B4 : case-insensitive
-                    else:
-                        in_functional = False  # B2 : reset sur tout autre header
+                        _try_save_embedded(current_kw_name)
+                        in_functional   = True
                         current_kw_name = None
-                    continue
+                        continue
 
-                if not in_functional:
-                    continue
+                    # 3. Reset sur tout autre header RF standard
+                    if re.match(r'^\*+\s*(Settings?|Variables?|Test Cases?|Tasks?|Keywords?)\s*\*+',
+                                stripped, re.IGNORECASE):
+                        _try_save_embedded(current_kw_name)
+                        in_functional   = False
+                        current_kw_name = None
+                        continue
 
-                # Ligne indentée → corps du keyword
-                if raw.startswith(" ") or raw.startswith("\t"):
-                    if stripped.startswith("[Arguments]"):
-                        args_part = stripped.replace("[Arguments]", "").strip()
-                        classic_args  = re.findall(r'\$\{(\w+)\}', args_part)
-                        embedded_args = re.findall(r'\$\{(\w+)\}', current_kw_name) if current_kw_name else []
-                        all_args = embedded_args if embedded_args else classic_args  # B1 déjà OK
+                    # 4. Ignorer commentaires et lignes vides — après les checks de section
+                    if not stripped or stripped.startswith("#"):
+                        _try_save_embedded(current_kw_name)
+                        current_kw_name = None
+                        continue
 
-                        img_indexes = [
-                            idx for idx, arg in enumerate(all_args)
-                            if any(kw in arg.lower() for kw in IMAGE_ARG_KEYWORDS)
-                        ]
+                    if not in_functional:
+                        continue
 
-                        if img_indexes and current_kw_name:
-                            kw_clean = re.sub(r'"\$\{[^}]+\}"', '""', current_kw_name).strip().lower()
-                            kw_image_args[kw_clean] = img_indexes
+                    # Ligne indentée → corps du keyword courant
+                    if raw.startswith(" ") or raw.startswith("\t"):
+                        if stripped.startswith("[Arguments]"):
+                            args_part     = stripped.replace("[Arguments]", "").strip()
+                            classic_args  = re.findall(r'\$\{(\w+)\}', args_part)
+                            embedded_args = re.findall(r'\$\{(\w+)\}', current_kw_name) if current_kw_name else []
+
+                            # Embedded args = arguments positionnels du nom ; classic = fallback
+                            all_args = embedded_args if embedded_args else classic_args
+
+                            img_indexes = [
+                                idx for idx, arg in enumerate(all_args)
+                                if any(kw in arg.lower() for kw in IMAGE_ARG_KEYWORDS)
+                            ]
+
+                            if img_indexes and current_kw_name:
+                                kw_clean = _normalize_kw_name(current_kw_name)  # A6 : 2 passes
+                                _save_with_merge(kw_clean, img_indexes)          # A4 : merge
+
+                    else:
+                        # Nouvelle définition de keyword :
+                        # sauvegarder le précédent s'il avait des embedded args sans [Arguments]
+                        if not stripped.startswith("*"):
+                            _try_save_embedded(current_kw_name)                  # B1
+                            current_kw_name = stripped
+
                 else:
-                    if not stripped.startswith("*"):
-                        current_kw_name = stripped
-                        current_args    = []
+                    # Fin de fichier sans break : sauvegarder le dernier keyword
+                    _try_save_embedded(current_kw_name)                          # B1
 
     return kw_image_args
 
@@ -529,7 +587,7 @@ def create_new_directory(
     if not LOCAL_REPO_PATH.exists():
         return False, "❌ Dépôt non cloné. Rafraîchissez la page."
 
-    if not project or project == "Tous les projets":
+    if not project or project == ".":
         return False, "❌ Sélectionnez un projet spécifique avant de créer un dossier."
 
     # ── Construction du chemin cible ─────────────────────────────────────────
@@ -606,7 +664,7 @@ def upload_image_to_git(
     if not LOCAL_REPO_PATH.exists():
         return False, "❌ Dépôt non cloné. Rafraîchissez la page."
 
-    if not project or project == "Tous les projets":
+    if not project or project == ".":
         return False, "❌ Sélectionnez un projet spécifique avant d'uploader."
 
     # ── Validation du nom de fichier ─────────────────────────────────────────

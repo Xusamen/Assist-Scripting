@@ -8,7 +8,8 @@ Objectif 3 : Bibliothèque images avec navigation, creation de dossiers, upload 
 """
 
 import os
-import bcrypt  
+import bcrypt
+import hashlib  
 from pathlib import Path
 
 import streamlit as st
@@ -166,6 +167,9 @@ def init_session():
         "show_gallery":       False,
         "img_upload_key":     0,
         "kw_image_args":      {},
+        "_imgs_ok":      [],
+        "_imgs_missing": [],
+        "_imgs_hash":    None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -239,6 +243,7 @@ def render_sidebar():
                     st.session_state.keywords_by_module = scan_all_keywords()
                     st.session_state.available_images  = scan_images()
                     st.session_state.kw_image_args      = parse_image_args_from_resources()
+                    st.session_state._imgs_hash     = None
                     for p in st.session_state.projects:
                         ai_engine.load_project_resources(project=p)
                     st.session_state.show_gallery      = False
@@ -247,10 +252,11 @@ def render_sidebar():
 
         # ── Sélecteur de projet ───────────────────────────────────────────
         if st.session_state.repo_ready and st.session_state.projects:
-            project_options = ["— Tous les projets —"] + st.session_state.projects
+            named_projects  = [p for p in st.session_state.projects if p != "."]
+            project_options = ["— Tous les projets —"] + named_projects
             current_idx = 0
             if st.session_state.selected_project in st.session_state.projects:
-                current_idx = st.session_state.projects.index(st.session_state.selected_project) + 1
+                current_idx = named_projects.index(st.session_state.selected_project) + 1
 
             chosen = st.selectbox(
                 "📁 Projet",
@@ -267,6 +273,7 @@ def render_sidebar():
                 ai_engine.load_project_resources(project=new_project)
                 st.session_state.mapping_result     = None
                 st.session_state.robot_script       = ""
+                st.session_state._imgs_hash         = None
                 st.session_state.show_gallery       = False
                 st.rerun()
 
@@ -298,13 +305,8 @@ def render_sidebar():
 
         st.markdown("---")
         if st.button("Déconnexion", use_container_width=True):
-            for k in ["authenticated", "repo_ready", "mapping_result", "robot_script", "repo_message"]:
-                if k in ("authenticated", "repo_ready"):
-                    st.session_state[k] = False
-                elif k == "mapping_result":
-                    st.session_state[k] = None
-                else:
-                    st.session_state[k] = ""
+            st.session_state.clear()
+            init_session()
             st.rerun()
 
 
@@ -706,11 +708,18 @@ def render_tab_script():
         )
 
         # validate_images_in_script utilise rglob en interne → recherche récursive
-        imgs_ok, imgs_missing = validate_images_in_script(
-            st.session_state.robot_script,
-            project=st.session_state.selected_project,
-            kw_image_args=st.session_state.kw_image_args,
-        )
+        script_hash = hashlib.md5(st.session_state.robot_script.encode()).hexdigest()
+        if st.session_state.get("_imgs_hash") != script_hash:
+            imgs_ok, imgs_missing = validate_images_in_script(
+                st.session_state.robot_script,
+                project=st.session_state.selected_project,
+                kw_image_args=st.session_state.kw_image_args,
+            )
+            st.session_state._imgs_ok      = imgs_ok
+            st.session_state._imgs_missing = imgs_missing
+            st.session_state._imgs_hash    = script_hash
+        imgs_ok      = st.session_state._imgs_ok
+        imgs_missing = st.session_state._imgs_missing
 
         if not imgs_ok and not imgs_missing:
             st.info("ℹ️ Aucune image Sikuli référencée dans ce script.")
