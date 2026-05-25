@@ -396,6 +396,16 @@ def render_tab_images():
     project      = st.session_state.selected_project
     lib_enabled  = _project_is_selected()
 
+    # Initialisation des clés de reset et messages de statut
+    if "folder_create_key" not in st.session_state:
+        st.session_state.folder_create_key = 0
+    if "img_upload_key" not in st.session_state:
+        st.session_state.img_upload_key = 0
+    if "folder_status" not in st.session_state:
+        st.session_state.folder_status = None   # (ok: bool, msg: str)
+    if "upload_status" not in st.session_state:
+        st.session_state.upload_status = None   # (ok: bool, msg: str)
+
     st.markdown('<p class="rb-title" style="font-size:1.4rem;">🖼️ Bibliothèque Images</p>', unsafe_allow_html=True)
 
     if not lib_enabled:
@@ -415,7 +425,6 @@ def render_tab_images():
         )
         folders = ["."]
 
-    # Labels lisibles : "." → "/ (racine images/)"
     def _folder_label(f: str) -> str:
         return "/ (racine images/)" if f == "." else f
 
@@ -423,13 +432,12 @@ def render_tab_images():
     folder_map     = {_folder_label(f): f for f in folders}
 
     selected_label = st.selectbox(
-        "📁 Dossier cible",
+        "📁 Choisir Dossier cible",
         options=folder_labels,
         key="img_target_folder_label",
     )
     selected_folder = folder_map[selected_label]
 
-    # Affichage du chemin complet pour contexte
     display_path = (
         f"{project}/images/"
         if selected_folder == "."
@@ -443,12 +451,21 @@ def render_tab_images():
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
     st.markdown('<p class="rb-card-title_v2">➕ Créer un nouveau dossier</p>', unsafe_allow_html=True)
 
+    # Affichage statut création : toast temporaire si succès, barre rouge si erreur
+    if st.session_state.folder_status is not None:
+        ok_f, msg_f = st.session_state.folder_status
+        if ok_f:
+            st.toast(f"{msg_f}")
+            st.session_state.folder_status = None
+        else:
+            st.error(f"{msg_f}")
+
     col_name, col_btn = st.columns([4, 1])
     with col_name:
         new_folder_name = st.text_input(
             "Nom du dossier",
             placeholder="Ex : SM_Reinscription",
-            key="new_folder_input",
+            key=f"new_folder_input_{st.session_state.folder_create_key}",
             label_visibility="collapsed",
         )
     with col_btn:
@@ -466,17 +483,25 @@ def render_tab_images():
         else:
             with st.spinner("Création et push en cours..."):
                 ok, msg = create_new_directory(project, selected_folder, new_folder_name.strip())
+            st.session_state.folder_status = (ok, msg)
             if ok:
-                st.success(msg)
-                st.rerun()   # Rafraîchit la liste des dossiers
-            else:
-                st.error(msg)
+                st.session_state.folder_create_key += 1
+            st.rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
 
     # ── Upload : envoyer une image PNG ────────────────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
     st.markdown('<p class="rb-card-title_v2">⬆️ Upload d\'image PNG</p>', unsafe_allow_html=True)
+
+    # Affichage statut upload : toast temporaire si succès, barre rouge si erreur
+    if st.session_state.upload_status is not None:
+        ok_u, msg_u = st.session_state.upload_status
+        if ok_u:
+            st.toast(f"{msg_u}")
+            st.session_state.upload_status = None
+        else:
+            st.error(f"{msg_u}")
 
     uploaded_file = st.file_uploader(
         f"Déposer une image `.png` → `{display_path}`",
@@ -499,19 +524,15 @@ def render_tab_images():
                 uploaded_file.seek(0)
                 with st.spinner("Upload et push en cours..."):
                     ok, msg = upload_image_to_git(uploaded_file, project, selected_folder)
+                st.session_state.upload_status = (ok, msg)
                 if ok:
-                    st.success(msg)
-                    # Rafraîchir la liste des images en session
                     st.session_state.available_images = scan_images(project=project)
-                    # Réinitialiser le file_uploader en changeant sa clé
                     st.session_state.img_upload_key += 1
-                    st.rerun()
-                else:
-                    st.error(msg)
+                st.rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
 
-    # ── Galerie à la demande (lazy-loading) ──────────────────────────────────
+    # ── Galerie à la demande ──────────────────────────────────────────────────
     st.markdown('<div class="rb-card">', unsafe_allow_html=True)
     st.markdown('<p class="rb-card-title_v2">🖼️ Galerie du projet</p>', unsafe_allow_html=True)
 
@@ -526,7 +547,6 @@ def render_tab_images():
             st.session_state.show_gallery = False
             st.rerun()
 
-        # Récupération de toutes les images avec leur chemin relatif depuis images/
         extensions = {".png", ".jpg", ".jpeg", ".bmp", ".gif"}
         proj_images_root = (
             LOCAL_REPO_PATH / project / IMAGES_DIR
@@ -534,7 +554,7 @@ def render_tab_images():
             else LOCAL_REPO_PATH / IMAGES_DIR
         )
 
-        image_entries = []   # [(relative_path_str, absolute_path)]
+        image_entries = []
         if proj_images_root.exists():
             for f in sorted(proj_images_root.rglob("*")):
                 if f.is_file() and f.suffix.lower() in extensions:
@@ -553,7 +573,6 @@ def render_tab_images():
                         st.image(str(abs_path), use_column_width=True)
                     except Exception:
                         st.markdown("⚠️ *Aperçu indisponible*")
-                    # Nom du fichier + chemin relatif
                     img_name = Path(rel_path).name
                     folder   = str(Path(rel_path).parent) if Path(rel_path).parent != Path(".") else "/"
                     st.markdown(
